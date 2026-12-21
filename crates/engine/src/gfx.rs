@@ -1,0 +1,518 @@
+//! Thin Direct3D 11 layer: device, textures, render targets and cached state objects.
+use formats::Result;
+use formats::tex::{self, Format, Tex};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::core::Interface;
+
+pub fn err<T>(what: &'static str) -> impl FnOnce(windows::core::Error) -> Result<T> {
+    move |e| Err(format!("{what}: {e}"))
+}
+
+macro_rules! dx {
+    ($what:literal, $e:expr) => {
+        $e.map_err(|e| format!("{}: {e}", $what))
+    };
+}
+pub(crate) use dx;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Blend {
+    /// Overwrites the target.
+    Normal,
+    Translucent,
+    Additive,
+    /// Premultiplied source, used for text and the interface.
+    Premultiplied,
+    Multiply,
+    Screen,
+}
+
+/// How texture lookups behave; `Rc` identity is not needed because samplers are cached by key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Sampling {
+    pub point: bool,
+    pub clamp: bool,
+    pub border: bool,
+}
+
+pub struct Texture {
+    pub srv: ID3D11ShaderResourceView,
+    /// Texture width/height, then the used image width/height.
+    pub size: [f32; 4],
+    pub sampling: Sampling,
+    pub format: Format,
+    pub mips: u32,
+    /// Sprite sheet animation, if any.
+    pub sheet: Option<Sheet>,
+    pub bytes: usize,
+}
+
+pub struct Sheet {
+    pub pages: Vec<(ID3D11ShaderResourceView, [f32; 2])>,
+    pub frames: Vec<tex::Frame>,
+    pub frame_size: [u32; 2],
+    pub duration: f32,
+}
+
+impl Sheet {
+    /// Frame index for a time in seconds.
+    pub fn at(&self, time: f32) -> usize {
+        if self.duration <= 0.0 {
+            return 0;
+        }
+        let mut t = time.rem_euclid(self.duration);
+        for (i, f) in self.frames.iter().enumerate() {
+            t -= f.time;
+            if t < 0.0 {
+                return i;
+            }
+        }
+        self.frames.len() - 1
+    }
+}
+
+pub struct Target {
+    pub tex: ID3D11Texture2D,
+    pub srv: ID3D11ShaderResourceView,
+    pub rtv: ID3D11RenderTargetView,
+    pub w: u32,
+    pub h: u32,
+    pub format: DXGI_FORMAT,
+    pub mips: bool,
+}
+
+pub struct Gpu {
+    pub dev: ID3D11Device,
+    pub ctx: ID3D11DeviceContext,
+    blends: RefCell<HashMap<(Blend, bool), ID3D11BlendState>>,
+    rasters: RefCell<HashMap<(bool, bool), ID3D11RasterizerState>>,
+    depths: RefCell<HashMap<(bool, bool), ID3D11DepthStencilState>>,
+    samplers: RefCell<HashMap<Sampling, ID3D11SamplerState>>,
+    pool: RefCell<HashMap<(u32, u32, i32), Vec<Rc<Target>>>>,
+    /// Bytes of textures and targets created and still alive is not tracked; this counts uploads for reports.
+    pub uploaded: Cell<usize>,
+}
+
+impl Gpu {
+    pub fn new() -> Result<Rc<Self>> {
+        unsafe {
+            // Needed for WIC image decoding; harmless if already initialised.
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let (mut dev, mut ctx) = (None, None);
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            let hw = D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                flags,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                Some(&mut ctx),
+            );
+            if hw.is_err() {
+                dx!(
+                    "no Direct3D 11 device",
+                    D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))
+                )?;
+            }
+            Ok(Self::wrap(dev.unwrap(), ctx.unwrap()))
+        }
+    }
+
+    pub fn wrap(dev: ID3D11Device, ctx: ID3D11DeviceContext) -> Rc<Self> {
+        if let Ok(d) = dev.cast::<IDXGIDevice1>() {
+            let _ = unsafe { d.SetMaximumFrameLatency(1) };
+        }
+        Rc::new(Self {
+            dev,
+            ctx,
+            blends: Default::default(),
+            rasters: Default::default(),
+            depths: Default::default(),
+            samplers: Default::default(),
+            pool: Default::default(),
+            uploaded: Cell::new(0),
+        })
+    }
+
+    /// `Some` with a reason once the GPU was reset or its driver updated.
+    pub fn lost(&self) -> bool {
+        unsafe { self.dev.GetDeviceRemovedReason().is_err() }
+    }
+
+    pub fn texture(&self, w: u32, h: u32, format: DXGI_FORMAT, mips: &[(&[u8], u32)]) -> Result<ID3D11ShaderResourceView> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: mips.len() as u32,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let data: Vec<_> = mips
+            .iter()
+            .map(|(b, pitch)| D3D11_SUBRESOURCE_DATA { pSysMem: b.as_ptr().cast(), SysMemPitch: *pitch, SysMemSlicePitch: 0 })
+            .collect();
+        self.uploaded.set(self.uploaded.get() + mips.iter().map(|m| m.0.len()).sum::<usize>());
+        unsafe {
+            let mut t = None;
+            dx!("create texture", self.dev.CreateTexture2D(&desc, Some(data.as_ptr()), Some(&mut t)))?;
+            self.srv(&t.unwrap())
+        }
+    }
+
+    pub fn srv(&self, t: &ID3D11Texture2D) -> Result<ID3D11ShaderResourceView> {
+        let mut v = None;
+        dx!("create texture view", unsafe { self.dev.CreateShaderResourceView(t, None, Some(&mut v)) })?;
+        Ok(v.unwrap())
+    }
+
+    /// Uploads RGBA pixels and builds a full mip chain on the GPU.
+    pub fn rgba_mipped(&self, w: u32, h: u32, data: &[u8]) -> Result<ID3D11ShaderResourceView> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 0,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+            ..Default::default()
+        };
+        self.uploaded.set(self.uploaded.get() + data.len());
+        unsafe {
+            let mut t = None;
+            dx!("create texture", self.dev.CreateTexture2D(&desc, None, Some(&mut t)))?;
+            let t = t.unwrap();
+            self.ctx.UpdateSubresource(&t, 0, None, data.as_ptr().cast(), w * 4, 0);
+            let srv = self.srv(&t)?;
+            self.ctx.GenerateMips(&srv);
+            Ok(srv)
+        }
+    }
+
+    pub fn target(&self, w: u32, h: u32, format: DXGI_FORMAT, mips: bool) -> Result<Target> {
+        let (w, h) = (w.clamp(1, 16384), h.clamp(1, 16384));
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: if mips { 0 } else { 1 },
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            MiscFlags: if mips { D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32 } else { 0 },
+            ..Default::default()
+        };
+        unsafe {
+            let mut t = None;
+            dx!("create render target", self.dev.CreateTexture2D(&desc, None, Some(&mut t)))?;
+            self.wrap_target(t.unwrap(), mips)
+        }
+    }
+
+    pub fn wrap_target(&self, tex: ID3D11Texture2D, mips: bool) -> Result<Target> {
+        unsafe {
+            let mut d = Default::default();
+            tex.GetDesc(&mut d);
+            let mut rtv = None;
+            dx!("create target view", self.dev.CreateRenderTargetView(&tex, None, Some(&mut rtv)))?;
+            Ok(Target { srv: self.srv(&tex)?, rtv: rtv.unwrap(), tex, w: d.Width, h: d.Height, format: d.Format, mips })
+        }
+    }
+
+    /// Borrows a scratch target; give it back with `release` so other layers can reuse the memory.
+    pub fn acquire(&self, w: u32, h: u32, format: DXGI_FORMAT) -> Result<Rc<Target>> {
+        if let Some(t) = self.pool.borrow_mut().get_mut(&(w, h, format.0)).and_then(Vec::pop) {
+            return Ok(t);
+        }
+        Ok(Rc::new(self.target(w, h, format, false)?))
+    }
+
+    pub fn release(&self, t: Rc<Target>) {
+        if Rc::strong_count(&t) == 1 {
+            self.pool.borrow_mut().entry((t.w, t.h, t.format.0)).or_default().push(t);
+        }
+    }
+
+    pub fn clear_pool(&self) {
+        self.pool.borrow_mut().clear();
+    }
+
+    pub fn dynamic_buffer(&self, size: usize, bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: size.next_multiple_of(16) as u32,
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: bind.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            ..Default::default()
+        };
+        let mut b = None;
+        dx!("create buffer", unsafe { self.dev.CreateBuffer(&desc, None, Some(&mut b)) })?;
+        Ok(b.unwrap())
+    }
+
+    pub fn static_buffer<T: Copy>(&self, data: &[T], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer> {
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: size_of_val(data) as u32,
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: bind.0 as u32,
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), ..Default::default() };
+        let mut b = None;
+        dx!("create buffer", unsafe { self.dev.CreateBuffer(&desc, Some(&init), Some(&mut b)) })?;
+        Ok(b.unwrap())
+    }
+
+    pub fn write<T: Copy>(&self, buffer: &ID3D11Buffer, data: &[T]) {
+        unsafe {
+            let mut m = Default::default();
+            if self.ctx.Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_ok() {
+                std::ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), m.pData.cast(), size_of_val(data));
+                self.ctx.Unmap(buffer, 0);
+            }
+        }
+    }
+
+    pub fn set_states(&self, blend: Blend, write_alpha: bool, cull: bool, depth: (bool, bool)) {
+        unsafe {
+            self.ctx.OMSetBlendState(&self.blend(blend, write_alpha), None, u32::MAX);
+            self.ctx.RSSetState(&self.raster(cull, false));
+            self.ctx.OMSetDepthStencilState(&self.depth(depth), 0);
+        }
+    }
+
+    fn blend(&self, blend: Blend, write_alpha: bool) -> ID3D11BlendState {
+        let make = || unsafe {
+            use D3D11_BLEND as B;
+            let (on, src, dst): (bool, B, B) = match blend {
+                Blend::Normal => (false, D3D11_BLEND_ONE, D3D11_BLEND_ZERO),
+                Blend::Translucent => (true, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA),
+                Blend::Additive => (true, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ONE),
+                Blend::Premultiplied => (true, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA),
+                Blend::Multiply => (true, D3D11_BLEND_DEST_COLOR, D3D11_BLEND_INV_SRC_ALPHA),
+                Blend::Screen => (true, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_COLOR),
+            };
+            let mut d = D3D11_BLEND_DESC::default();
+            d.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: on.into(),
+                SrcBlend: src,
+                DestBlend: dst,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: if blend == Blend::Additive { D3D11_BLEND_ONE } else { D3D11_BLEND_INV_SRC_ALPHA },
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: if write_alpha { 15 } else { 7 },
+            };
+            let mut s = None;
+            let _ = self.dev.CreateBlendState(&d, Some(&mut s));
+            s.expect("blend state")
+        };
+        self.blends.borrow_mut().entry((blend, write_alpha)).or_insert_with(make).clone()
+    }
+
+    pub fn raster(&self, cull: bool, scissor: bool) -> ID3D11RasterizerState {
+        let make = || unsafe {
+            let d = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: if cull { D3D11_CULL_BACK } else { D3D11_CULL_NONE },
+                FrontCounterClockwise: true.into(),
+                ScissorEnable: scissor.into(),
+                ..Default::default()
+            };
+            let mut s = None;
+            let _ = self.dev.CreateRasterizerState(&d, Some(&mut s));
+            s.expect("raster state")
+        };
+        self.rasters.borrow_mut().entry((cull, scissor)).or_insert_with(make).clone()
+    }
+
+    fn depth(&self, (test, write): (bool, bool)) -> ID3D11DepthStencilState {
+        let make = || unsafe {
+            let d = D3D11_DEPTH_STENCIL_DESC {
+                DepthEnable: (test || write).into(),
+                DepthWriteMask: if write { D3D11_DEPTH_WRITE_MASK_ALL } else { D3D11_DEPTH_WRITE_MASK_ZERO },
+                DepthFunc: if test { D3D11_COMPARISON_LESS_EQUAL } else { D3D11_COMPARISON_ALWAYS },
+                ..Default::default()
+            };
+            let mut s = None;
+            let _ = self.dev.CreateDepthStencilState(&d, Some(&mut s));
+            s.expect("depth state")
+        };
+        self.depths.borrow_mut().entry((test, write)).or_insert_with(make).clone()
+    }
+
+    pub fn sampler(&self, s: Sampling) -> ID3D11SamplerState {
+        let make = || unsafe {
+            let mode = match (s.border, s.clamp) {
+                (true, _) => D3D11_TEXTURE_ADDRESS_BORDER,
+                (_, true) => D3D11_TEXTURE_ADDRESS_CLAMP,
+                _ => D3D11_TEXTURE_ADDRESS_WRAP,
+            };
+            let d = D3D11_SAMPLER_DESC {
+                Filter: if s.point { D3D11_FILTER_MIN_MAG_MIP_POINT } else { D3D11_FILTER_MIN_MAG_MIP_LINEAR },
+                AddressU: mode,
+                AddressV: mode,
+                AddressW: mode,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_LESS_EQUAL,
+                MaxLOD: f32::MAX,
+                ..Default::default()
+            };
+            let mut o = None;
+            let _ = self.dev.CreateSamplerState(&d, Some(&mut o));
+            o.expect("sampler state")
+        };
+        self.samplers.borrow_mut().entry(s).or_insert_with(make).clone()
+    }
+
+    pub fn bind_target(&self, t: &Target, depth: Option<&ID3D11DepthStencilView>) {
+        unsafe {
+            self.ctx.OMSetRenderTargets(Some(&[Some(t.rtv.clone())]), depth);
+            self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: t.w as f32, Height: t.h as f32, MaxDepth: 1.0, ..Default::default() }]));
+        }
+    }
+
+    pub fn unbind_textures(&self) {
+        unsafe { self.ctx.PSSetShaderResources(0, Some(&[const { None }; 9])) };
+    }
+
+    /// Reads a target back as tightly packed RGBA. Used by thumbnails, tests and the lock screen picture.
+    pub fn read(&self, t: &Target) -> Result<Vec<u8>> {
+        unsafe {
+            let mut d = Default::default();
+            t.tex.GetDesc(&mut d);
+            (d.Usage, d.BindFlags, d.CPUAccessFlags, d.MiscFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, 0);
+            (d.MipLevels, d.ArraySize) = (1, 1);
+            let mut s = None;
+            dx!("create readback", self.dev.CreateTexture2D(&d, None, Some(&mut s)))?;
+            let s = s.unwrap();
+            self.ctx.CopySubresourceRegion(&s, 0, 0, 0, 0, &t.tex, 0, None);
+            let mut m = Default::default();
+            dx!("map readback", self.ctx.Map(&s, 0, D3D11_MAP_READ, 0, Some(&mut m)))?;
+            let mut out = Vec::with_capacity((t.w * t.h * 4) as usize);
+            for y in 0..t.h as usize {
+                let row = std::slice::from_raw_parts(m.pData.cast::<u8>().add(y * m.RowPitch as usize), t.w as usize * 4);
+                if t.format == DXGI_FORMAT_B8G8R8A8_UNORM {
+                    out.extend(row.as_chunks::<4>().0.iter().flat_map(|&[b, g, r, a]| [r, g, b, a]));
+                } else {
+                    out.extend_from_slice(row);
+                }
+            }
+            self.ctx.Unmap(&s, 0);
+            Ok(out)
+        }
+    }
+
+    /// Loads a wallpaper texture file.
+    pub fn load_tex(&self, data: &[u8]) -> Result<Texture> {
+        let t = Tex::parse(data)?;
+        let mut pages = Vec::new();
+        let mut mips = 1;
+        for image in &t.images {
+            let page = if t.encoded {
+                let (w, h, px) = decode_image(&image[0].bytes()?)?;
+                mips = 32 - w.max(h).leading_zeros();
+                (self.rgba_mipped(w, h, &px)?, [w as f32, h as f32])
+            } else {
+                let bytes = image.iter().map(|m| m.bytes()).collect::<Result<Vec<_>>>()?;
+                // Block-compressed textures need a top level in multiples of four; smaller mips are padded by the format.
+                let mut levels = Vec::new();
+                for (m, b) in image.iter().zip(&bytes) {
+                    let need = t.format.size(m.width, m.height);
+                    let (ew, eh) = ((image[0].width >> levels.len()).max(1), (image[0].height >> levels.len()).max(1));
+                    if b.len() < need || (m.width, m.height) != (ew, eh) {
+                        break;
+                    }
+                    levels.push((&b[..need], t.format.pitch(m.width) as u32));
+                }
+                if levels.is_empty() {
+                    return Err("texture has no usable image data".into());
+                }
+                mips = levels.len() as u32;
+                let (w, h) = (image[0].width, image[0].height);
+                (self.texture(w, h, dxgi_format(t.format), &levels)?, [w as f32, h as f32])
+            };
+            pages.push(page);
+        }
+        let first = pages.first().ok_or("texture has no images")?.clone();
+        let [w, h] = first.1;
+        // Encoded images may be stored smaller than declared; keep the declared proportions.
+        let used = [t.image[0] as f32 / t.texture[0].max(1) as f32 * w, t.image[1] as f32 / t.texture[1].max(1) as f32 * h];
+        let duration = t.frames.iter().map(|f| f.time).sum();
+        Ok(Texture {
+            size: [w, h, used[0], used[1]],
+            sampling: Sampling {
+                point: t.flags & tex::FLAG_POINT != 0,
+                clamp: t.flags & tex::FLAG_CLAMP != 0,
+                border: t.flags & tex::FLAG_CLAMP_BORDER != 0,
+            },
+            format: t.format,
+            mips,
+            bytes: 0,
+            sheet: (!t.frames.is_empty()).then(|| Sheet { pages, frames: t.frames.clone(), frame_size: t.frame_size, duration }),
+            srv: first.0,
+        })
+    }
+
+    pub fn solid(&self, rgba: [u8; 4]) -> Result<Texture> {
+        let srv = self.texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, &[(&rgba, 4)])?;
+        Ok(Texture { srv, size: [1.0; 4], sampling: Sampling::default(), format: Format::Rgba8, mips: 1, sheet: None, bytes: 4 })
+    }
+}
+
+pub fn dxgi_format(f: Format) -> DXGI_FORMAT {
+    match f {
+        Format::Rgba8 => DXGI_FORMAT_R8G8B8A8_UNORM,
+        Format::Rg8 => DXGI_FORMAT_R8G8_UNORM,
+        Format::R8 => DXGI_FORMAT_R8_UNORM,
+        Format::Bc1 => DXGI_FORMAT_BC1_UNORM,
+        Format::Bc2 => DXGI_FORMAT_BC2_UNORM,
+        Format::Bc3 => DXGI_FORMAT_BC3_UNORM,
+        Format::Bc7 => DXGI_FORMAT_BC7_UNORM,
+        Format::Rgba16F => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        Format::Rg16F => DXGI_FORMAT_R16G16_FLOAT,
+        Format::R16F => DXGI_FORMAT_R16_FLOAT,
+        Format::Rgb10A2 => DXGI_FORMAT_R10G10B10A2_UNORM,
+    }
+}
+
+/// Decodes PNG, JPEG, GIF (first frame), BMP or WebP to RGBA using Windows' own codecs.
+pub fn decode_image(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let wic: IWICImagingFactory = dx!("image codecs", CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER))?;
+        let stream = SHCreateMemStream(Some(data)).ok_or("out of memory")?;
+        let dec = dx!("unreadable image", wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand))?;
+        let frame = dx!("unreadable image", dec.GetFrame(0))?;
+        let conv = dx!("image converter", wic.CreateFormatConverter())?;
+        dx!("image converter", conv.Initialize(&frame, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom))?;
+        let (mut w, mut h) = (0, 0);
+        dx!("image size", conv.GetSize(&mut w, &mut h))?;
+        if w == 0 || h == 0 || w > 16384 || h > 16384 {
+            return Err(format!("unsupported image size {w}x{h}"));
+        }
+        let mut px = vec![0u8; w as usize * h as usize * 4];
+        dx!("decode image", conv.CopyPixels(std::ptr::null(), w * 4, &mut px))?;
+        Ok((w, h, px))
+    }
+}
