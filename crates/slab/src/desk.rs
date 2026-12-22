@@ -7,14 +7,21 @@ use windows::Win32::UI::Shell::{DWPOS_FILL, DesktopWallpaper, FOLDERID_Pictures,
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, w};
 
+fn icon_list() -> Option<windows::Win32::Foundation::HWND> {
+    let mut found = None;
+    let _ = unsafe { EnumWindows(Some(icons), windows::Win32::Foundation::LPARAM(&raw mut found as isize)) };
+    found
+}
+
+/// Whether the desktop icons are hidden, by us or in Windows itself.
+pub fn icons_hidden() -> bool {
+    icon_list().is_some_and(|h| unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32 & WS_VISIBLE.0 == 0)
+}
+
 /// Shows or hides the icons on the desktop.
 pub fn show_icons(on: bool) {
-    unsafe {
-        let mut found = None;
-        let _ = EnumWindows(Some(icons), windows::Win32::Foundation::LPARAM(&raw mut found as isize));
-        if let Some(h) = found {
-            let _ = ShowWindow(h, if on { SW_SHOW } else { SW_HIDE });
-        }
+    if let Some(h) = icon_list() {
+        let _ = unsafe { ShowWindow(h, if on { SW_SHOW } else { SW_HIDE }) };
     }
 }
 

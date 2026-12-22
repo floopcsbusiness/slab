@@ -166,6 +166,8 @@ pub struct Host {
     hotkeys: usize,
     count: u64,
     icons_hidden: bool,
+    /// How the icons were before, to leave them that way.
+    icons_were_hidden: bool,
     quit: bool,
 }
 
@@ -238,7 +240,8 @@ impl Host {
             tray: Tray::new(window),
             hotkeys: 0,
             count: 0,
-            icons_hidden: false,
+            icons_hidden: desk::icons_hidden(),
+            icons_were_hidden: desk::icons_hidden(),
             quit: false,
         };
         h.bind_hotkeys();
@@ -369,7 +372,7 @@ impl Host {
                 s.general.muted = on.unwrap_or(!s.general.muted);
                 self.change(s);
             }
-            Ask::Icons(on) => self.icons(on.unwrap_or(!self.icons_hidden)),
+            Ask::Icons(on) => self.icons(on.unwrap_or(!desk::icons_hidden())),
             Ask::Window { folder, title, rect } => {
                 if let Ok(mut p) = Project::load(Path::new(&folder)) {
                     if !title.is_empty() {
@@ -393,7 +396,7 @@ impl Host {
             Action::Pause => self.ask(Ask::Pause(None), HWND::default()),
             Action::Stop => self.ask(Ask::Stop(None), HWND::default()),
             Action::Mute => self.ask(Ask::Mute(None), HWND::default()),
-            Action::Icons => self.icons(!self.icons_hidden),
+            Action::Icons => self.icons(!desk::icons_hidden()),
             Action::Next | Action::Previous => {
                 let key = self.area_key(screen.as_deref());
                 let mut s = self.settings.clone();
@@ -931,8 +934,8 @@ impl Host {
         self.save();
         self.areas.clear();
         self.framed.clear();
-        if self.icons_hidden {
-            desk::show_icons(true);
+        if self.icons_hidden != self.icons_were_hidden {
+            desk::show_icons(!self.icons_were_hidden);
         }
         self.tray.remove();
         // Gives scripts a moment to store what they remember.
