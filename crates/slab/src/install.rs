@@ -83,7 +83,8 @@ pub fn install() -> Result<()> {
         };
         make().map_err(|e| format!("Start menu: {e}"))?;
     }
-    let size = std::fs::read_dir(&to).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum::<u64>() / 1024;
+    // The screensaver is a second name for the same file.
+    let size = std::fs::read_dir(&to).into_iter().flatten().flatten().filter(|f| f.file_name() != "SLAB.scr").filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum::<u64>() / 1024;
     let quoted = |arg: &str| format!("\"{}\" {arg}", target.display());
     for (name, value) in [
         ("DisplayName", "SLAB".to_owned()),

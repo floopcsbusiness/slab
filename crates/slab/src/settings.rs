@@ -71,7 +71,7 @@ impl Default for General {
             fps: 30,
             volume: 100,
             muted: false,
-            autostart: true,
+            autostart: false,
             theme: "dark".into(),
             motion: true,
             steam: String::new(),
