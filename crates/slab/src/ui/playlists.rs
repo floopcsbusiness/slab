@@ -333,11 +333,11 @@ impl App {
                     self.picture(ui.ctx(), &paint, id, face, e, false);
                     let on = follow(ui.ctx(), id.with("on"), (count > 0) as u8 as f32, 0.2, LIFT);
                     paint.rect_stroke(face, 0.0, Stroke::new(2.0 + 2.0 * on, mix(p.ink, p.accent, up.max(on))), StrokeKind::Inside);
+                    let spot = Rect::from_center_size(face.right_top() + vec2(-18.0, 18.0), Vec2::splat(24.0 * on));
                     if on > 0.0 {
-                        let spot = Rect::from_center_size(face.right_top() + vec2(-18.0, 18.0), Vec2::splat(24.0 * on));
                         paint.rect_filled(spot, 0.0, p.accent);
-                        icon(&paint, spot.center(), 13.0 * on, CHECK, p.on);
                     }
+                    morph(&paint.with_clip_rect(spot.intersect(paint.clip_rect())), id.with("check"), spot.center(), 13.0, if count > 0 { CHECK } else { EMPTY }, p.on, false);
                     if r.clicked() {
                         let items = &mut self.set.playlists[i].items;
                         if count > 0 { items.retain(|x| x.folder != e.key) } else { items.push(Item { folder: e.key.clone(), at: 0 }) }

@@ -287,17 +287,99 @@ pub const CLOCK: Icon = "..#####..|.#..#..#.|#...#...#|#...#...#|#...###.#|#....
 const MOON: Icon = "...####..|..####...|.####....|.####....|.####....|.#####..#|..#######|...#####.|.........";
 const SUN: Icon = "....#....|.#.....#.|...###...|..#####..|#.#####.#|..#####..|...###...|.#.....#.|....#....";
 
-/// Draws an icon with whole pixels only, so it stays sharp.
-pub fn icon(p: &Painter, center: Pos2, size: f32, what: Icon, color: Color32) {
+/// Where the top left cell of an icon is, and how large a cell is.
+fn raster(p: &Painter, center: Pos2, size: f32) -> (Pos2, f32) {
     let px = p.pixels_per_point();
     let cell = (size / 9.0 * px).round().max(1.0) / px;
-    let at = ((center - Vec2::splat(cell * 4.5)) * px).round() / px;
+    (((center - Vec2::splat(cell * 4.5)) * px).round() / px, cell)
+}
+
+/// Draws an icon with whole pixels only, so it stays sharp.
+pub fn icon(p: &Painter, center: Pos2, size: f32, what: Icon, color: Color32) {
+    let (at, cell) = raster(p, center, size);
     // Plain rectangles would get soft edges, which swallow something this small.
     let mut m = Mesh::default();
     for (y, row) in what.split('|').enumerate() {
         for (x, _) in row.bytes().enumerate().filter(|(_, b)| *b == b'#') {
             m.add_colored_rect(Rect::from_min_size(at + vec2(x as f32, y as f32) * cell, Vec2::splat(cell)), color);
         }
+    }
+    p.add(m);
+}
+
+// ---- pixels that fly from one icon to another, as in the theme switch of the website ----
+
+/// Where a pixel is, in cells, and how large.
+type Dot = (Vec2, f32);
+pub const EMPTY: Icon = "";
+/// When the scattered pixels turn towards the new icon.
+const TURN: f32 = 0.17;
+const LEG: f32 = 0.2;
+const FLIGHT: f32 = TURN + 6.0 * 0.012 + LEG;
+
+/// The set cells by their angle around the middle, so each pixel has a short way to its place in another icon.
+fn cells(what: Icon) -> Vec<Vec2> {
+    let mut all: Vec<Vec2> = what.split('|').zip(0u8..).flat_map(|(row, y)| row.bytes().zip(0u8..).filter(|(b, _)| *b == b'#').map(move |(_, x)| vec2(x.into(), y.into()))).collect();
+    all.sort_by(|a, b| (a.y - 4.0).atan2(a.x - 4.0).total_cmp(&(b.y - 4.0).atan2(b.x - 4.0)));
+    all
+}
+
+/// The pixels `t` seconds after `old` began to turn into `new`. They start at `from`, scatter, and gather again.
+fn flight(from: &[Dot], old: Icon, new: Icon, t: f32) -> Vec<Dot> {
+    let (a, b) = (cells(old), cells(new));
+    // Pixels an icon has no place for wait on its last one. An empty icon has none, so there they stay scattered.
+    let home = |own: &[Vec2], other: &[Vec2], i: usize| own.get(i).or(own.last()).or(other.get(i)).or(other.last()).copied().unwrap_or(Vec2::splat(4.0));
+    let leg = |from: Dot, to: Dot, t: f32| {
+        let k = LIFT.at(t / LEG);
+        (lerp(from.0..=to.0, k), lerp(from.1..=to.1, k))
+    };
+    (0..from.len().max(a.len()).max(b.len()))
+        .map(|i| {
+            let late = (i % 7) as f32 * 0.012;
+            let away = home(&a, &b, i) + vec2((i * 37 % 13) as f32 - 6.0, (i * 53 % 13) as f32 - 6.0);
+            let start = from.get(i).copied().unwrap_or((if a.is_empty() { away } else { home(&a, &b, i) }, 0.0));
+            let out = leg(start, (away, if i < a.len() || a.is_empty() { 0.6 } else { 0.0 }), t.min(TURN) - late);
+            let to = (if b.is_empty() { away } else { home(&b, &a, i) }, (i < b.len()) as u8 as f32);
+            leg(out, to, t - TURN - late)
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct Morph {
+    from: Vec<Dot>,
+    old: Icon,
+    new: Icon,
+    start: f64,
+    pass: u64,
+}
+
+/// Draws an icon whose pixels scatter and gather into the new one when `what` changes, or into the same one on `again`.
+/// Has to be called in every pass, with `EMPTY` while there is nothing: what was away for a moment does not fly.
+pub fn morph(p: &Painter, id: Id, center: Pos2, size: f32, what: Icon, color: Color32, again: bool) {
+    let (now, pass) = (p.ctx().time(), p.ctx().cumulative_pass_nr());
+    let dots = p.ctx().data_mut(|d| {
+        let rest = Morph { from: Vec::new(), old: what, new: what, start: f64::NEG_INFINITY, pass };
+        let m = d.get_temp_mut_or(id, rest.clone());
+        if !NOW.get().1 || pass > m.pass + 1 {
+            *m = rest;
+        } else if m.new != what || again {
+            *m = Morph { from: flight(&m.from, m.old, m.new, (now - m.start) as f32), old: m.new, new: what, start: now, pass };
+        }
+        m.pass = pass;
+        let t = (now - m.start) as f32;
+        (t < FLIGHT).then(|| flight(&m.from, m.old, m.new, t))
+    });
+    let Some(dots) = dots else { return icon(p, center, size, what, color) };
+    p.ctx().request_repaint();
+    let (at, cell) = raster(p, center, size);
+    let one = 1.0 / p.pixels_per_point();
+    let mut m = Mesh::default();
+    for (pos, scale) in dots.into_iter().filter(|d| d.1 > 0.02) {
+        // Anything smaller than a pixel of the screen could fall between two and vanish, so it gets fainter instead.
+        let side = cell * scale;
+        let color = color.gamma_multiply((side / one).min(1.0));
+        m.add_colored_rect(Rect::from_center_size(at + (pos + Vec2::splat(0.5)) * cell, Vec2::splat(side.max(one))), color);
     }
     p.add(m);
 }
@@ -335,11 +417,12 @@ pub struct Push<'a> {
     wide: bool,
     small: bool,
     on: bool,
+    morph: Option<Id>,
 }
 
 impl<'a> Push<'a> {
     pub fn new(text: &'a str) -> Self {
-        Self { text, icon: None, strong: false, wide: false, small: false, on: false }
+        Self { text, icon: None, strong: false, wide: false, small: false, on: false, morph: None }
     }
     /// A square button with only an icon. `name` is for tooltips and screen readers.
     pub fn icon(what: Icon) -> Self {
@@ -361,6 +444,11 @@ impl<'a> Push<'a> {
     /// Stays filled, for things that are switched on.
     pub fn on(self, on: bool) -> Self {
         Self { on, ..self }
+    }
+    /// The icon stands for a state, and its pixels fly when that changes. `salt` says whose state it is, because
+    /// another page or wallpaper can have its button in the same place.
+    pub fn morph(self, salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        Self { morph: Some(Id::unique(salt)), ..self }
     }
     pub fn named(self, ui: &mut Ui, name: &str) -> Response {
         let r = ui.add(self);
@@ -392,7 +480,9 @@ impl Widget for Push<'_> {
             ui.painter().rect(face, 0.0, if ui.is_enabled() { back } else { p.paper }, Stroke::new(2.0, line), StrokeKind::Inside);
             let mut x = face.center().x - inner / 2.0;
             if let Some(i) = self.icon {
-                icon(ui.painter(), pos2(x + pic / 2.0, face.center().y), pic, i, word);
+                // Other icons scatter and come back when they are clicked.
+                let (id, again) = self.morph.map_or((r.id.with(i), r.clicked()), |salt| (r.id.with(salt), false));
+                morph(ui.painter(), id, pos2(x + pic / 2.0, face.center().y), pic, i, word, again);
                 x += pic + gap;
             }
             ui.painter().galley(pos2(x, face.center().y - g.size().y / 2.0), g, word);
@@ -519,6 +609,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     ui.painter().rect(rect, 0.0, mix(p.paper, p.accent, fill), Stroke::new(2.0, mix(p.ink, p.accent, h * (1.0 - fill))), StrokeKind::Inside);
     let there = if contrast(p.ink, p.accent) >= 3.0 { p.ink } else { p.on };
     ui.painter().rect_filled(knob.intersect(rect.shrink(2.0)), 0.0, mix(p.ink, there, fill));
+    morph(&ui.painter_at(rect.shrink(2.0)), r.id.with("mark"), knob.center(), 9.0, if *on { CHECK } else { CLOSE }, mix(p.paper, p.accent, fill), false);
     ring(ui, rect, &r);
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -539,23 +630,7 @@ pub fn theme_switch(ui: &mut Ui, dark: bool) -> Response {
     );
     ui.painter().rect(rect, 0.0, p.surface, Stroke::new(2.0, mix(p.ink, p.accent, h)), StrokeKind::Inside);
     ui.painter().rect_filled(knob.intersect(rect.shrink(2.0)), 0.0, p.ink);
-    let t = follow(c, r.id.with("face"), to, 0.45, EASE);
-    let px = ui.pixels_per_point();
-    let cell = (2.0 * px).round() / px;
-    let at = ((knob.center() - Vec2::splat(cell * 4.5)) * px).round() / px;
-    let (moon, sun): (Vec<_>, Vec<_>) = (MOON.split('|').collect(), SUN.split('|').collect());
-    for y in 0..9 {
-        for x in 0..9 {
-            let on = |f: &Vec<&str>| (f[y].as_bytes()[x] == b'#') as u8 as f32;
-            // Pixels change from the middle outwards.
-            let far = ((x as f32 - 4.0).powi(2) + (y as f32 - 4.0).powi(2)).sqrt() / 5.7;
-            let k = ((t * 1.6 - far * 0.6).clamp(0.0, 1.0) * (on(&moon) - on(&sun))) + on(&sun);
-            if k > 0.02 {
-                let mid = at + vec2(x as f32 + 0.5, y as f32 + 0.5) * cell;
-                ui.painter().rect_filled(Rect::from_center_size(mid, Vec2::splat(cell * k)), 0.0, p.paper);
-            }
-        }
-    }
+    morph(&ui.painter_at(rect.shrink(2.0)), r.id.with("face"), knob.center(), 18.0, if dark { MOON } else { SUN }, p.paper, false);
     ring(ui, rect, &r);
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -630,8 +705,7 @@ pub fn choose<T: PartialEq + Clone>(ui: &mut Ui, salt: &str, value: &mut T, opti
     ui.painter().rect(face, 0.0, p.paper, Stroke::new(2.0, mix(p.ink, p.accent, up)), StrokeKind::Inside);
     let g = caps(ui.painter(), now, font(12.0), p.ink, face.width() - 38.0, 1);
     ui.painter().galley(pos2(face.min.x + 10.0, face.center().y - g.size().y / 2.0), g, p.ink);
-    let turn = follow(ui.ctx(), id.with("open"), open as u8 as f32, 0.2, LIFT);
-    icon(ui.painter(), pos2(face.max.x - 16.0, face.center().y), 9.0, if turn > 0.5 { UP } else { DOWN }, mix(p.ink, p.accent, up));
+    morph(ui.painter(), id.with("open"), pos2(face.max.x - 16.0, face.center().y), 9.0, if open { UP } else { DOWN }, mix(p.ink, p.accent, up), false);
     ring(ui, rect, &r);
     let mut changed = false;
     let frame = Frame::new().fill(p.paper).stroke(Stroke::new(2.0, p.ink));
@@ -815,6 +889,25 @@ mod tests {
         // Known points of CSS `ease-out`.
         assert!((EASE.at(0.5) - 0.6846).abs() < 0.001, "{}", EASE.at(0.5));
         assert!((0..100).any(|i| SPRING.at(i as f32 / 100.0) > 1.05));
+    }
+
+    #[test]
+    fn pixels_fly() {
+        let still = |i: Icon| flight(&[], i, i, f32::INFINITY);
+        let seen = |d: Vec<Dot>| d.into_iter().filter(|d| d.1 > 0.0).collect::<Vec<_>>();
+        let shape = |i: Icon| cells(i).into_iter().map(|c| (c, 1.0)).collect::<Vec<Dot>>();
+        for (a, b) in [(MOON, SUN), (STAR, STAR_OFF), (PLAY, STOP), (STOP, PLAY), (EMPTY, CHECK), (CHECK, EMPTY), (REFRESH, REFRESH), (EMPTY, EMPTY)] {
+            let from = still(a);
+            assert_eq!(seen(from.clone()), shape(a));
+            assert_eq!(seen(flight(&from, a, b, 0.0)), shape(a));
+            assert_eq!(seen(flight(&from, a, b, FLIGHT)), shape(b));
+            // No jump where they turn around, nor when something else is wanted on the way.
+            let near = |x: &[Dot], y: &[Dot]| x.iter().zip(y).all(|(x, y)| (x.0 - y.0).length() < 0.1 && (x.1 - y.1).abs() < 0.05);
+            assert!(near(&flight(&from, a, b, TURN - 0.0001), &flight(&from, a, b, TURN + 0.0001)));
+            let mid = flight(&from, a, b, 0.1);
+            assert!(near(&mid, &flight(&mid, b, WINDOW, 0.0)));
+            assert_eq!(seen(flight(&mid, b, WINDOW, FLIGHT)), shape(WINDOW));
+        }
     }
 
     #[test]

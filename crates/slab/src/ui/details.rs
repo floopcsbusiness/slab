@@ -225,7 +225,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             let favorite = self.set.favorites.contains(&e.key);
-            if Push::icon(if favorite { STAR } else { STAR_OFF }).on(favorite).named(ui, if favorite { "No longer a favorite" } else { "Favorite" }).clicked() {
+            if Push::icon(if favorite { STAR } else { STAR_OFF }).on(favorite).morph(&e.key).named(ui, if favorite { "No longer a favorite" } else { "Favorite" }).clicked() {
                 self.favorite(&e.key);
             }
             let lists = Push::icon(LIST).named(ui, "Add to a playlist");

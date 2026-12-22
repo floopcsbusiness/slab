@@ -109,7 +109,7 @@ impl App {
             let sorts: Vec<(String, String)> = SORTS.iter().map(|(k, s)| (k.to_string(), s.to_string())).collect();
             choose(ui, "sort", &mut self.set.browser.sort, &sorts, if narrow { 150.0 } else { 170.0 });
             let down = self.set.browser.descending;
-            if Push::icon(if down { DOWN } else { UP }).small().named(ui, if down { "Largest or newest first" } else { "Smallest or oldest first" }).clicked() {
+            if Push::icon(if down { DOWN } else { UP }).small().morph("order").named(ui, if down { "Largest or newest first" } else { "Smallest or oldest first" }).clicked() {
                 self.set.browser.descending = !down;
             }
             if Push::icon(REFRESH).small().named(ui, "Look for new wallpapers").clicked() {
@@ -207,7 +207,7 @@ impl App {
             top.multiply_opacity(star * paint.opacity());
             top.painter().rect_filled(spot.expand(jump * 5.0), 0.0, p.paper);
             top.painter().rect_stroke(spot.expand(jump * 5.0), 0.0, Stroke::new(2.0, if s.hovered() { p.accent } else { p.ink }), StrokeKind::Inside);
-            icon(top.painter(), spot.center(), 13.0 + jump * 9.0, if favorite { STAR } else { STAR_OFF }, if favorite { p.accent } else { p.ink });
+            morph(top.painter(), id.with(("star icon", &e.key)), spot.center(), 13.0 + jump * 9.0, if favorite { STAR } else { STAR_OFF }, if favorite { p.accent } else { p.ink }, false);
         }
         if r.clicked() {
             self.pick = Some(e.key.clone());

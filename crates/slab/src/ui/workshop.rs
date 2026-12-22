@@ -443,7 +443,7 @@ impl App {
             Have::Yes => match self.library.from_workshop(i.id).cloned() {
                 Some(e) => {
                     let on = self.shown().is_some_and(|s| s.folder == e.key);
-                    if ui.add(Push::new(if on { "On your desktop" } else { "Show it" }).with(if on { CHECK } else { PLAY }).strong().wide()).clicked() && !on {
+                    if ui.add(Push::new(if on { "On your desktop" } else { "Show it" }).with(if on { CHECK } else { PLAY }).strong().wide().morph(i.id)).clicked() && !on {
                         self.show_there(Action::Wallpaper(e.key.clone()));
                         self.pick = Some(e.key.clone());
                     }

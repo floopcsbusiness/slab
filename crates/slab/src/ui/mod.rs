@@ -348,13 +348,13 @@ impl App {
                 }
             });
         });
-        if Push::icon(if g.muted { MUTE } else { SOUND }).on(g.muted).named(ui, if g.muted { "Unmute" } else { "Mute" }).clicked() {
+        if Push::icon(if g.muted { MUTE } else { SOUND }).on(g.muted).morph("mute").named(ui, if g.muted { "Unmute" } else { "Mute" }).clicked() {
             g.muted = !g.muted;
         }
-        if Push::icon(if stopped { PLAY } else { STOP }).on(stopped).named(ui, if stopped { "Start wallpapers" } else { "Stop wallpapers and free their memory" }).clicked() {
+        if Push::icon(if stopped { PLAY } else { STOP }).on(stopped).morph("stop").named(ui, if stopped { "Start wallpapers" } else { "Stop wallpapers and free their memory" }).clicked() {
             self.ask(Ask::Stop(None));
         }
-        if Push::icon(if paused { PLAY } else { PAUSE }).on(paused).named(ui, if paused { "Go on" } else { "Pause" }).clicked() {
+        if Push::icon(if paused { PLAY } else { PAUSE }).on(paused).morph("pause").named(ui, if paused { "Go on" } else { "Pause" }).clicked() {
             self.ask(Ask::Pause(None));
         }
         if list {

@@ -853,7 +853,7 @@ impl App {
                     if inside {
                         ui.add_space(12.0);
                     }
-                    if ui.push_id(id, |ui| Push::icon(if shown { EYE } else { EYE_OFF }).small().named(ui, &format!("{} {name}", if shown { "Hide" } else { "Show" }))).inner.clicked() {
+                    if ui.push_id(id, |ui| Push::icon(if shown { EYE } else { EYE_OFF }).small().morph("eye").named(ui, &format!("{} {name}", if shown { "Hide" } else { "Show" }))).inner.clicked() {
                         change = Some((id, !shown));
                     }
                     let r = row(ui, Id::unique(("layer row", id)), &name, w.pick == Some(id));
@@ -1183,7 +1183,7 @@ impl App {
             ui.push_id(("fx", e), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if Push::icon(if shown { EYE } else { EYE_OFF }).small().named(ui, &format!("{} {name}", if shown { "Hide" } else { "Show" })).clicked() {
+                    if Push::icon(if shown { EYE } else { EYE_OFF }).small().morph(id).named(ui, &format!("{} {name}", if shown { "Hide" } else { "Show" })).clicked() {
                         w.mark("fx visible", now);
                         if let Some(i) = w.at(id) {
                             put(&mut w.scene["objects"][i]["effects"][e], "visible", (!shown).into());
