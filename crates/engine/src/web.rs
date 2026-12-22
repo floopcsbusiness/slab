@@ -42,7 +42,7 @@ pub struct Web {
     properties: Map<String, Value>,
     general: Value,
     input: Cell<Input>,
-    size: Cell<[u32; 2]>,
+    size: Cell<[i32; 2]>,
     volume: Cell<f32>,
     paused: Cell<bool>,
 }
@@ -87,8 +87,9 @@ fn local_file(uri: &str) -> Option<PathBuf> {
 }
 
 impl Web {
-    /// Opens the page. `data` is where the browser keeps its files; the caller has to pump messages from then on.
-    pub fn open(window: HWND, onto: &IDCompositionVisual, size: [u32; 2], data: &Path, project: &Project, user: &Map<String, Value>, fps: f32) -> Result<Self> {
+    /// Opens the page at a place (left, top, width, height) in the window. `data` is where the browser keeps its files; the caller has to pump
+    /// messages from then on.
+    pub fn open(window: HWND, onto: &IDCompositionVisual, at: [i32; 4], data: &Path, project: &Project, user: &Map<String, Value>, fps: f32) -> Result<Self> {
         let state = Rc::new(State::default());
         state.luck.set(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64 | 1));
         let mut address = project.file.clone();
@@ -131,12 +132,12 @@ impl Web {
             properties: project.properties.clone(),
             general: json!({ "fps": fps.round() }),
             input: Cell::default(),
-            size: Cell::new(size),
+            size: Cell::default(),
             volume: Cell::new(1.0),
             paused: Cell::new(false),
         };
         dx!("browser", web.prepare(onto))?;
-        web.resize(size);
+        web.place(at);
         web.set_user(user);
         web.post(&json!({ "fps": fps }));
         dx!("browser", unsafe { web.view.Navigate(&HSTRING::from(address)) })?;
@@ -346,9 +347,9 @@ impl Web {
         }
     }
 
-    pub fn resize(&self, size: [u32; 2]) {
-        self.size.set(size);
-        let _ = unsafe { self.controller.SetBounds(RECT { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 }) };
+    fn place(&self, [x, y, w, h]: [i32; 4]) {
+        self.size.set([w, h]);
+        let _ = unsafe { self.controller.SetBounds(RECT { left: x, top: y, right: x + w, bottom: y + h }) };
     }
 
     /// Stops the page. With `hidden` it also disappears and gives back memory.

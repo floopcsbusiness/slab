@@ -42,12 +42,12 @@ impl Output {
     }
 
     /// A line for stereo sound.
-    fn line(&self, rate: u32) -> Result<Line> {
+    fn line(self: &Rc<Self>, rate: u32) -> Result<Line> {
         let f = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: rate, nAvgBytesPerSec: rate * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
         let mut v = None;
         let made = unsafe { self.engine.CreateSourceVoice(&mut v, &f, 0, 2.0, None, None, None) };
         made.map_err(|e| format!("cannot play sound: {}", e.message()))?;
-        Ok(Line { voice: v.ok_or("cannot play sound")?, waiting: VecDeque::new(), rate })
+        Ok(Line { voice: v.ok_or("cannot play sound")?, waiting: VecDeque::new(), rate, _output: self.clone() })
     }
 }
 
@@ -65,6 +65,8 @@ struct Line {
     /// What the system is still reading from; the oldest comes first.
     waiting: VecDeque<Vec<f32>>,
     rate: u32,
+    /// Windows does not check whether a voice still has its engine, so the engine has to outlive it.
+    _output: Rc<Output>,
 }
 
 impl Line {
@@ -202,7 +204,7 @@ pub struct Sounds {
 
 impl Sounds {
     /// Keeps all sounds going. Without an output everything stays silent but scripts still see it as playing.
-    pub fn step(&mut self, world: &mut World, files: &Source, output: Option<&Output>, volume: f32) {
+    pub fn step(&mut self, world: &mut World, files: &Source, output: Option<&Rc<Output>>, volume: f32) {
         let dt = world.dt;
         let mut problems = Vec::new();
         self.voices.retain(|i, v| world.objects.get(*i).is_some_and(|o| o.alive && o.generation == v.generation));
@@ -237,6 +239,10 @@ impl Sounds {
                 problems.push(format!("{}: {e}", o.name));
                 v.done = true;
             }
+            if output.is_none() {
+                // Continues with a new line once there is an output again.
+                (v.line, v.on) = (None, false);
+            }
             if let Some(l) = &v.line {
                 if on {
                     let _ = unsafe { l.voice.SetVolume(gain, XAUDIO2_COMMIT_NOW) };
@@ -257,7 +263,7 @@ impl Sounds {
 }
 
 impl Voice {
-    fn feed(&mut self, files: &Source, output: &Output, dt: f32) -> Result<()> {
+    fn feed(&mut self, files: &Source, output: &Rc<Output>, dt: f32) -> Result<()> {
         if self.wait > 0.0 {
             self.wait -= dt;
             return Ok(());
@@ -292,6 +298,11 @@ impl Voice {
                 }
                 continue;
             };
+            if self.line.is_none() {
+                // The output went away while the wallpaper stood still; go on where the file was.
+                self.line = Some(output.line(t.rate)?);
+                self.on = false;
+            }
             let piece = t.piece();
             if !piece.is_empty() {
                 self.line.as_mut().unwrap().add(piece);
@@ -326,7 +337,7 @@ fn fastrand(below: usize) -> usize {
 }
 
 /// Plays stereo samples at 48 kHz and waits for the end. Only measurements need this.
-pub fn play(out: &Output, samples: Vec<f32>) -> Result<()> {
+pub fn play(out: &Rc<Output>, samples: Vec<f32>) -> Result<()> {
     let secs = samples.len() as f32 / 96000.0;
     let mut l = out.line(48000)?;
     l.add(samples);

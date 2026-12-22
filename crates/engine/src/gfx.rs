@@ -119,7 +119,8 @@ impl Gpu {
             // Needed for WIC image decoding; harmless if already initialised.
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let (mut dev, mut ctx) = (None, None);
-            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            // The driver's helper threads cost more than twice the processor time they save us.
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
             // Cards without a video decoder still draw everything else.
             let hw = [flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, flags].into_iter().any(|flags| {
                 let level = Some(&[D3D_FEATURE_LEVEL_11_0][..]);

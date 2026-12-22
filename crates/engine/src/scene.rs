@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// Settings every wallpaper has. Scripts find them among the user's properties.
-const COMMON: &[u8] = br#"{"alignment":0,"alignmentfliph":false,"alignmentposition":50,"alignmentx":50,"alignmenty":50,"alignmentz":100,
+pub const COMMON: &[u8] = br#"{"alignment":0,"alignmentfliph":false,"alignmentposition":50,"alignmentx":50,"alignmenty":50,"alignmentz":100,
 "rate":100,"wcc_amt":100,"wcc_v":"","wec_brs":50,"wec_con":50,"wec_e":false,"wec_hue":50,"wec_sa":50}"#;
 
 #[derive(Default)]
@@ -104,7 +104,7 @@ impl Scene {
     }
 
     /// Keeps the wallpaper's own sounds going. Call this once per frame, also while muted.
-    pub fn play(&mut self, output: Option<&Output>, volume: f32) {
+    pub fn play(&mut self, output: Option<&Rc<Output>>, volume: f32) {
         self.sounds.step(&mut self.world.borrow_mut(), &self.files, output, volume);
     }
 

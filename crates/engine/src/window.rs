@@ -114,20 +114,21 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
 /// Windows creates the layer for wallpapers when asked with an old, undocumented message.
 fn desktop() -> Result<(HWND, Option<HWND>)> {
     unsafe {
-        let progman = FindWindowW(w!("Progman"), None).map_err(|_| "the desktop is not running")?;
+        let progman = FindWindowW(w!("Progman"), None).map_err(|_| "the desktop is not there")?;
         let raised = GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP.0 != 0;
         let icons = FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None).ok();
         let worker = if raised { FindWindowExW(Some(progman), None, w!("WorkerW"), None).ok() } else { None };
         if worker.is_none() {
             SendMessageTimeoutW(progman, 0x052C, WPARAM(0xD), LPARAM(1), SMTO_NORMAL, 1000, None);
         }
-        if raised {
-            return Ok((progman, icons.or_else(|| FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None).ok())));
+        let icons = icons.or_else(|| FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), None).ok());
+        if raised && icons.is_some() {
+            return Ok((progman, icons));
         }
         // Older systems move the icons to a window of their own; the one behind it is free.
         let mut found = HWND::default();
         let _ = EnumWindows(Some(behind_icons), LPARAM(&raw mut found as isize));
-        Ok((if found.is_invalid() { progman } else { found }, None))
+        if found.is_invalid() { Err("the desktop is not ready".into()) } else { Ok((found, None)) }
     }
 }
 

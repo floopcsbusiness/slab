@@ -19,7 +19,7 @@ fn main() -> formats::Result<()> {
         let w = Window::new(&gpu, Place::Framed, "slab web test", RECT { left: x, top: y, right: x + 1280, bottom: y + 720 })?;
         let layer = w.layer()?;
         let t0 = Instant::now();
-        let web = Web::open(w.hwnd, &layer, w.size, &std::env::temp_dir().join("slab-web-test"), &p, &Default::default(), 30.0)?;
+        let web = Web::open(w.hwnd, &layer, [0, 0, w.size[0] as i32, w.size[1] as i32], &std::env::temp_dir().join("slab-web-test"), &p, &Default::default(), 30.0)?;
         w.commit()?;
         w.show(true);
         let mut greeted = None;

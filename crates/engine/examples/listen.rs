@@ -15,7 +15,7 @@ fn main() {
         let s = c.hear(1.0 / 30.0);
         if let Some(scene) = &mut scene {
             scene.step(1.0 / 30.0, Input { pointer: [0.5; 2], ..Default::default() }, s.clone());
-            scene.play(out.as_deref(), 0.05);
+            scene.play(out.as_ref(), 0.05);
             for p in scene.problems() { println!("{p}"); }
         }
         let ms = start.elapsed().as_millis() as u32;

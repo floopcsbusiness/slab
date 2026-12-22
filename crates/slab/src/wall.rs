@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, LPARAM, POINT, RECT, WPARAM};
@@ -74,6 +75,18 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
+impl Picture {
+    /// Cuts out what one screen shows of a picture that spans several.
+    fn part(self, [x, y]: [u32; 2], [w, h]: [u32; 2]) -> Self {
+        if (x, y, w, h) == (0, 0, self.w, self.h) || x + w > self.w || y + h > self.h {
+            return self;
+        }
+        let row = |r: u32| ((r * self.w + x) * 4) as usize;
+        let rgba = (y..y + h).flat_map(|r| &self.rgba[row(r)..row(r) + w as usize * 4]).copied().collect();
+        Self { w, h, rgba }
+    }
+}
+
 /// The last picture of a wallpaper, one per spot.
 pub type Snapshot = Vec<Picture>;
 
@@ -108,7 +121,6 @@ pub enum News {
     Problem(String),
     /// Its window was closed.
     Closed,
-    Gone,
 }
 
 pub struct Wall {
@@ -117,12 +129,30 @@ pub struct Wall {
     thread: u32,
 }
 
+/// How many wallpapers have not finished cleaning up.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+impl Drop for Wall {
+    fn drop(&mut self) {
+        self.tell(Order::Quit);
+    }
+}
+
 impl Wall {
+    /// Waits for wallpapers that are ending, so scripts can store what they remember.
+    pub fn wait(longest: Duration) {
+        let until = Instant::now() + longest;
+        while RUNNING.load(Ordering::Acquire) > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Starts loading. `report` is called from the wallpaper's thread.
     pub fn start(setup: Setup, report: impl Fn(u64, News) + Send + 'static) -> Self {
         let (orders, inbox) = channel();
         let (tell, thread) = channel();
         let id = setup.id;
+        RUNNING.fetch_add(1, Ordering::AcqRel);
         std::thread::Builder::new()
             .name(format!("wallpaper {id}"))
             .stack_size(4 << 20)
@@ -140,7 +170,7 @@ impl Wall {
                         report(id, News::Failed(format!("crashed: {}", text.unwrap_or_default())));
                     }
                 }
-                report(id, News::Gone);
+                RUNNING.fetch_sub(1, Ordering::AcqRel);
             })
             .expect("start a thread");
         Self { id, orders, thread: thread.recv().unwrap_or(0) }
@@ -155,7 +185,8 @@ impl Wall {
 enum Content {
     Scene(Box<Scene>),
     Video(Box<Video>),
-    Web(Box<Web>),
+    /// One page per output.
+    Web(Vec<Web>),
 }
 
 /// One window and what it shows.
@@ -256,6 +287,9 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
         if pump() {
             report(News::Closed);
         }
+        if p.outputs.iter().any(|o| !o.window.alive()) {
+            return Err("the desktop took the wallpaper with it".into());
+        }
         let active = running || p.leaving.is_some() || !p.shown && web || p.dirty;
         if active {
             let now = Instant::now();
@@ -323,11 +357,14 @@ impl<'a> Player<'a> {
                 Content::Video(Box::new(Video::open(&gpu, From::File(&file), true)?))
             }
             Kind::Web => {
-                // A page fills one screen; more screens get a page each.
-                let layer = first.window.layer()?;
-                let w = Web::open(first.window.hwnd, &layer, first.window.size, &setup.cache.join("web"), project, &setup.user, setup.fps)?;
-                first.window.commit()?;
-                Content::Web(Box::new(w))
+                let open = |o: &Output| {
+                    let layer = o.window.layer()?;
+                    let at = [-o.spot.origin[0], -o.spot.origin[1], o.spot.canvas[0] as i32, o.spot.canvas[1] as i32];
+                    let w = Web::open(o.window.hwnd, &layer, at, &setup.cache.join("web"), project, &setup.user, setup.fps)?;
+                    o.window.commit()?;
+                    Ok(w)
+                };
+                Content::Web(outputs.iter().map(open).collect::<Result<_>>()?)
             }
             Kind::Application => return Err("programs as wallpapers are not supported".into()),
         };
@@ -382,9 +419,12 @@ impl<'a> Player<'a> {
                 v.set_rate(rate as f64);
                 v.set_volume(volume as f64);
             }
-            Content::Web(w) => {
-                w.set_look(&self.look);
-                w.set_volume(volume);
+            Content::Web(pages) => {
+                for (i, w) in pages.iter().enumerate() {
+                    w.set_look(&self.look);
+                    // The same sound twice would only be louder.
+                    w.set_volume(if i == 0 { volume } else { 0.0 });
+                }
             }
         }
     }
@@ -420,7 +460,7 @@ impl<'a> Player<'a> {
             && match &self.content {
                 Content::Scene(s) => s.wants_media(),
                 Content::Video(_) => false,
-                Content::Web(w) => w.wants_media(),
+                Content::Web(pages) => pages.iter().any(Web::wants_media),
             }
     }
 
@@ -480,7 +520,10 @@ impl<'a> Player<'a> {
                 if self.sound.is_none() && volume > 0.0 && s.has_sounds() {
                     self.sound = engine::sound::Output::new().map_err(|e| (self.report)(News::Problem(e))).ok();
                 }
-                s.play(self.sound.as_ref().filter(|_| volume > 0.0).map(|s| &**s), volume.clamp(0.0, 1.0));
+                if volume <= 0.0 {
+                    self.sound = None;
+                }
+                s.play(self.sound.as_ref(), volume.clamp(0.0, 1.0));
                 for text in s.problems() {
                     (self.report)(News::Problem(text));
                 }
@@ -488,18 +531,20 @@ impl<'a> Player<'a> {
                 s.renderer.changed
             }
             Content::Video(v) => v.update(&self.gpu)?,
-            Content::Web(w) => {
-                w.step()?;
-                w.pointer(input);
-                if w.hears() && hears {
-                    let s = self.capture.hear(dt);
-                    w.audio(&s.levels());
+            Content::Web(pages) => {
+                for w in pages.iter() {
+                    w.step()?;
+                    w.pointer(input);
+                }
+                if hears && pages.iter().any(Web::hears) {
+                    let levels = self.capture.hear(dt).levels();
+                    pages.iter().for_each(|w| w.audio(&levels));
                 }
                 if self.swept.elapsed() > Duration::from_secs(2) {
                     self.swept = Instant::now();
                     let volume = (self.volume * self.user.get("volume").and_then(json::num).unwrap_or(100.0) as f32 / 100.0).clamp(0.0, 1.0);
                     if volume > 0.0 && volume < 1.0 {
-                        w.set_volume(volume);
+                        pages[0].set_volume(volume);
                     }
                 }
                 false
@@ -586,7 +631,7 @@ impl<'a> Player<'a> {
                 self.user.extend(changes.clone());
                 match &mut self.content {
                     Content::Scene(s) => s.set_user(&changes),
-                    Content::Web(w) => w.set_user(&changes),
+                    Content::Web(pages) => pages.iter().for_each(|w| w.set_user(&changes)),
                     Content::Video(_) => {}
                 }
                 self.look = look(&self.setup.project, &self.user);
@@ -614,7 +659,7 @@ impl<'a> Player<'a> {
                 }
                 s.media(&format!("media{}Changed", m.event), &m.data);
             }
-            Content::Web(w) => {
+            Content::Web(pages) => {
                 let mut data = m.data.clone();
                 if let Some(o) = data.as_object_mut() {
                     // Pages expect colours as `#rrggbb` and the cover as an address.
@@ -628,7 +673,7 @@ impl<'a> Player<'a> {
                         o.insert("thumbnail".into(), format!("data:image/png;base64,{}", crate::settings::base64(c)).into());
                     }
                 }
-                w.media(m.event, &data);
+                pages.iter().for_each(|w| w.media(m.event, &data));
             }
             Content::Video(_) => {}
         }
@@ -645,7 +690,7 @@ impl<'a> Player<'a> {
             }
             Content::Scene(_) => {}
             Content::Video(v) => v.play(!on),
-            Content::Web(w) => w.pause(on, hidden),
+            Content::Web(pages) => pages.iter().for_each(|w| w.pause(on, hidden)),
         }
         if on {
             // Stops listening to the computer's sound.
@@ -655,9 +700,12 @@ impl<'a> Player<'a> {
 
     /// What is on the screen right now.
     fn snapshot(&mut self) -> Result<Snapshot> {
-        if let Content::Web(w) = &self.content {
-            let (w, h, rgba) = engine::gfx::decode_image(&w.capture()?)?;
-            return Ok(vec![Picture { w, h, rgba }]);
+        if let Content::Web(pages) = &self.content {
+            let part = |(w, o): (&Web, &Output)| {
+                let (w, h, rgba) = engine::gfx::decode_image(&w.capture()?)?;
+                Ok(Picture { w, h, rgba }.part(o.spot.origin.map(|v| v.max(0) as u32), o.window.size))
+            };
+            return pages.iter().zip(&self.outputs).map(part).collect();
         }
         let picture = self.picture().ok_or("nothing to see yet")?;
         let mut all = Vec::new();
