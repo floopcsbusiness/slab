@@ -536,7 +536,7 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
-                if ui.add(Push::new("Picture or GIF").with(PLUS).strong()).clicked() {
+                if ui.add(Push::new("Picture or GIF").with(PICTURE).strong()).clicked() {
                     self.choose_file(Chosen::Wallpaper, false, Some(("Pictures", "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp")));
                 }
                 if ui.add(Push::new("Video").with(PLAY)).clicked() {
@@ -638,10 +638,10 @@ impl App {
                 }
                 if w.kind == Kind::Scene {
                     let (u, r) = (!w.undo.is_empty(), !w.redo.is_empty());
-                    if ui.add_enabled_ui(u, |ui| Push::icon(PREVIOUS).small().named(ui, "Undo")).inner.clicked() {
+                    if ui.add_enabled_ui(u, |ui| Push::icon(UNDO).small().named(ui, "Undo")).inner.clicked() {
                         w.back(false);
                     }
-                    if ui.add_enabled_ui(r, |ui| Push::icon(NEXT).small().named(ui, "Do it again")).inner.clicked() {
+                    if ui.add_enabled_ui(r, |ui| Push::icon(REDO).small().named(ui, "Do it again")).inner.clicked() {
                         w.back(true);
                     }
                 }
@@ -658,7 +658,7 @@ impl App {
                     if Push::icon(FOLDER).small().named(ui, "Open its files").clicked() {
                         open_outside(&dir.to_string_lossy());
                     }
-                    if Push::icon(EYE).small().named(ui, "Choose the preview picture").clicked() {
+                    if Push::icon(PICTURE).small().named(ui, "Choose the preview picture").clicked() {
                         self.choose_file(Chosen::Preview, false, Some(("Pictures", "*.png;*.jpg;*.jpeg;*.bmp;*.webp")));
                     }
                 });
@@ -788,9 +788,13 @@ impl App {
             self.editor.seen = Some(s.renderer.screen.main.srv.clone());
             ui.painter().image(VIEW, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             let mut world = s.world.borrow_mut();
-            if r.clicked() || r.drag_started() {
-                w.pick = under(&mut world, w.pick.filter(|_| r.drag_started()));
-                w.effect = None;
+            // At the press, because a quick drag has left a small layer by the time it counts as one.
+            let pressed = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+            if pressed || r.clicked() {
+                let pick = under(&mut world, w.pick.filter(|_| pressed));
+                if pick != w.pick {
+                    (w.pick, w.effect) = (pick, None);
+                }
             }
             if let Some(id) = w.pick {
                 if let Some(o) = outline(&mut world, id, rect) {

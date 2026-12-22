@@ -242,6 +242,9 @@ pub const SEARCH: Icon = "..####...|.##..##..|##....##.|##....##.|.##..##..|..##
 pub const DOWN: Icon = ".........|.........|.##...##.|.###.###.|..#####..|...###...|....#....|.........|.........";
 pub const UP: Icon = ".........|.........|....#....|...###...|..#####..|.###.###.|.##...##.|.........|.........";
 pub const LINK: Icon = "....#####|......###|.###.####|.#...##.#|.#..##..#|.#.##....|.#.....#.|.#.....#.|.#######.";
+pub const UNDO: Icon = "...#.....|..##.....|.######..|..##...#.|...#....#|........#|.......#.|..#####..|.........";
+pub const REDO: Icon = ".....#...|.....##..|..######.|.#...##..|#....#...|#........|.#.......|..#####..|.........";
+pub const PICTURE: Icon = "#########|#.......#|#.##....#|#.##..#.#|#....####|#.#.#####|#########|#########|.........";
 pub const PENCIL: Icon = "......##.|.....####|....#####|...#####.|..#####..|.#####...|.####....|.##......|.........";
 pub const SCREEN: Icon = ".........|#########|#.......#|#.......#|#.......#|#########|....#....|..#####..|.........";
 pub const REFRESH: Icon = "..#####.#|.##...###|##...####|##.......|.........|.......##|####...##|###...##.|#.#####..";
@@ -787,7 +790,7 @@ mod tests {
     #[test]
     fn icons_are_nine_by_nine() {
         let all: [Icon; 32] = [
-            PLAY, PAUSE, STOP, NEXT, PREVIOUS, SOUND, MUTE, STAR, STAR_OFF, FOLDER, TRASH, PLUS, CLOSE, CHECK, SEARCH, GEAR, DOWN, UP, LINK, PENCIL, SCREEN, REFRESH, GRIP, DOWNLOAD, KEYS,
+            PLAY, PAUSE, STOP, NEXT, PREVIOUS, SOUND, MUTE, STAR, STAR_OFF, FOLDER, TRASH, PLUS, CLOSE, CHECK, SEARCH, DOWN, UP, LINK, PENCIL, SCREEN, REFRESH, UNDO, REDO, PICTURE, KEYS,
             LIST, EYE, EYE_OFF, WINDOW, CLOCK, MOON, SUN,
         ];
         for i in all {

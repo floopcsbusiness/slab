@@ -192,13 +192,21 @@ impl Renderer {
         let path = format!("materials/{name}.tex");
         let t = match self.files.read(&path) {
             Some(b) => self.gpu.load_tex(&b).map(Rc::new).map_err(|e| self.problem(format!("{path}: {e}"))).ok(),
-            None => {
+            None => self.plain_texture(name).or_else(|| {
                 self.problem(format!("missing texture {path}"));
                 None
-            }
+            }),
         };
         self.textures.insert(name.into(), t.clone());
         t
+    }
+
+    /// A few textures of the original exist only as the picture they are made from.
+    fn plain_texture(&self, name: &str) -> Option<Rc<Texture>> {
+        let b = ["png", "jpg"].iter().find_map(|e| self.files.read(&format!("materials/{name}.{e}")))?;
+        let mut t = self.gpu.load_image(&b).ok()?;
+        t.sampling.clamp = self.files.json(&format!("materials/{name}.tex-json")).is_ok_and(|j| formats::json::boolean(&j["clampuvs"]) == Some(true));
+        Some(Rc::new(t))
     }
 
     /// A picture chosen by the user: a path inside the wallpaper or anywhere on disk.
