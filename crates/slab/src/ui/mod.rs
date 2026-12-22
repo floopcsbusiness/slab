@@ -14,6 +14,7 @@ mod start;
 mod steam;
 mod switcher;
 mod themes;
+mod update;
 mod web;
 mod workshop;
 
@@ -140,6 +141,7 @@ pub struct App {
     pub workshop: workshop::State,
     pub editor: editor::State,
     pub switcher: switcher::State,
+    update: update::State,
     gpu: Rc<Gpu>,
 }
 
@@ -174,6 +176,7 @@ impl App {
             workshop: Default::default(),
             editor: Default::default(),
             switcher: Default::default(),
+            update: Default::default(),
             gpu,
         }
     }
@@ -286,6 +289,7 @@ impl App {
         if self.page != Page::Switch {
             self.header(ui);
             self.both(ui);
+            self.update_line(ui);
             self.dropped(&ctx);
         }
         let page = self.page;

@@ -9,7 +9,7 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED, IPersistFile};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
-use windows::Win32::UI::WindowsAndMessaging::{IDOK, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MessageBoxW, PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{IDOK, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW, PostMessageW, WM_CLOSE};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 const ENTRY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Slab");
@@ -73,17 +73,42 @@ pub fn pack(to: &Path) -> Result<()> {
     std::fs::write(to, join(&read(&own)?, &[a?, b?])).map_err(|e| format!("{}: {e}", to.display()))
 }
 
+fn say(s: &str, how: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    unsafe { MessageBoxW(None, &HSTRING::from(s), w!("SLAB Setup"), how | MB_SETFOREGROUND) }
+}
+
 /// What a double click on the setup file does.
 pub fn setup() -> Result<()> {
-    let say = |s: &str, how| unsafe { MessageBoxW(None, &HSTRING::from(s), w!("SLAB Setup"), how | MB_SETFOREGROUND) };
     let there = crate::settings::find_steam().and_then(|s| formats::steam::Library::locate(&s).assets()).is_some();
     let hint = if there { "" } else { "\n\nWallpaper Engine was not found on this PC. SLAB plays its wallpapers and needs it installed in Steam." };
     let ask = format!("Install SLAB {}?\n\nIt is installed for you only and needs no administrator. A version that is already there is replaced, and your settings stay.{hint}", env!("CARGO_PKG_VERSION"));
     if say(&ask, MB_OKCANCEL | if there { MB_ICONQUESTION } else { MB_ICONWARNING }) != IDOK {
         return Ok(());
     }
-    let done = install().and_then(|_| std::process::Command::new(home().join("slab.exe")).spawn().map(|_| ()).map_err(|e| e.to_string()));
-    done.inspect_err(|e| _ = say(&format!("SLAB could not be installed.\n\n{e}"), MB_ICONERROR))
+    replace("installed")
+}
+
+/// Installs and opens the interface. Says so when it did not work, and then opens whatever is there.
+pub fn replace(done: &str) -> Result<()> {
+    let open = || std::process::Command::new(home().join("slab.exe")).spawn().map(|_| ()).map_err(|e| e.to_string());
+    install().and_then(|_| open()).inspect_err(|e| {
+        say(&format!("SLAB could not be {done}.\n\n{e}"), MB_ICONERROR);
+        let _ = open();
+    })
+}
+
+/// Replaces a file in one go, so that a full disk leaves the old one. What was just closed or is being scanned gets some time.
+fn write(b: &[u8], to: &Path) -> Result<()> {
+    let new = to.with_extension("new");
+    let e = |e: std::io::Error| format!("{}: {e}", to.display());
+    std::fs::write(&new, b).map_err(e)?;
+    let t = Instant::now();
+    loop {
+        match std::fs::rename(&new, to) {
+            Err(_) if t.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(200)),
+            r => return r.map_err(e).inspect_err(|_| _ = std::fs::remove_file(&new)),
+        }
+    }
 }
 
 fn shortcut() -> Result<PathBuf> {
@@ -128,13 +153,12 @@ pub fn install() -> Result<()> {
         let packed = if is_setup() { Some(split(&all).ok_or("the setup file is damaged")?) } else { None };
         stop()?;
         std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
-        let write = |b: &[u8], to: &Path| std::fs::write(to, b).map_err(|e| format!("{}: {e}", to.display()));
         match packed {
             Some((program, parts)) => {
-                write(program, &target)?;
                 for (name, part) in PARTS.iter().zip(parts) {
                     write(part, &to.join(name))?;
                 }
+                write(program, &target)?;
             }
             None => {
                 write(&all, &target)?;

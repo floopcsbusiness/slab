@@ -738,7 +738,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "formats",
@@ -954,7 +954,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "formats"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "lz4_flex",
  "serde_json",
@@ -2313,7 +2313,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slab-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "accesskit",
  "egui",
@@ -2329,7 +2329,7 @@ dependencies = [
 
 [[package]]
 name = "slab-steam"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",

@@ -62,6 +62,8 @@ pub struct General {
     /// Position in the list of transitions, -1 for a random one, -2 for none.
     pub transition: i32,
     pub transition_seconds: f32,
+    /// The interface asks GitHub for a newer version.
+    pub updates: bool,
     /// The welcome page was finished.
     pub welcomed: bool,
 }
@@ -83,6 +85,7 @@ impl Default for General {
             background: false,
             transition: 0,
             transition_seconds: 1.2,
+            updates: true,
             welcomed: false,
         }
     }

@@ -198,6 +198,7 @@ impl App {
             8 => {
                 text(ui, &format!("SLAB {}", env!("CARGO_PKG_VERSION")), 13.0, pal().ink);
                 text(ui, "Plays the wallpapers you have in Wallpaper Engine. It is a separate program and does not belong to Wallpaper Engine or Valve.", 12.0, pal().soft);
+                switch(ui, &mut self.set.general.updates, "Look for a new version on GitHub when this window opens");
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
                     if ui.add(Push::new("Problems").small()).on_hover_text("Opens the list of what went wrong").clicked() {
@@ -212,6 +213,7 @@ impl App {
                         self.ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
                 });
+                link(ui, "Source code", update::SOURCE);
                 text(ui, "The typeface is DM Mono by Colophon Foundry, under the SIL Open Font License.", 11.5, pal().soft);
                 link(ui, "The license", "https://openfontlicense.org");
             }

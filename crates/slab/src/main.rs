@@ -37,6 +37,7 @@ fn main() {
         "--player" => player(),
         "--switch" => player_window().and_then(|_| ui::run(ui::Page::Switch)),
         "--install" => install::install(),
+        "--update" => install::replace("updated"),
         "--uninstall" => install::uninstall(),
         "--pack" => a.get(1).map_or(Err("which file?".into()), |f| install::pack(f.as_ref())),
         "" if install::is_setup() => install::setup(),
