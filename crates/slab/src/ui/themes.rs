@@ -155,6 +155,12 @@ impl App {
         tinted(styled(self.look(), self.dark()).unwrap_or_else(|| chosen(c, self.dark()).1), c)
     }
 
+    /// Everything that makes up the look, by name. An accent color that is only being chosen is not a new look.
+    pub fn worn(&self) -> (Look, bool, String) {
+        let name = if self.look() == Look::Slab { chosen(&self.set.colors, self.dark()).0 } else { "" };
+        (self.look(), self.look() == Look::Terminal || self.dark(), name.to_owned())
+    }
+
     fn wear(&mut self, name: String, dark: bool) {
         let c = &mut self.set.colors;
         *(if dark { &mut c.dark } else { &mut c.light }) = name;

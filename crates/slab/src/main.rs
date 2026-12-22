@@ -69,7 +69,7 @@ unsafe extern "system" fn crashed(e: *const EXCEPTION_POINTERS) -> i32 {
 }
 
 fn player() -> Result<()> {
-    let one = unsafe { CreateMutexW(None, true, w!(r"Local\SlabPlayer")) };
+    let one = unsafe { CreateMutexW(None, true, &HSTRING::from(format!(r"Local\{}", control::PLAYER_CLASS))) };
     if one.is_err() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return Ok(());
     }

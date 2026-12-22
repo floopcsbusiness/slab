@@ -10,7 +10,8 @@ use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, w};
 
-pub const PLAYER_CLASS: &str = "SlabPlayer";
+/// A test has a player of its own, so that it never reaches the one in use.
+pub const PLAYER_CLASS: &str = if cfg!(feature = "drive") { "SlabTestPlayer" } else { "SlabPlayer" };
 pub const UI_CLASS: &str = "SlabInterface";
 pub const SWITCH_CLASS: &str = "SlabSwitcher";
 pub const SEARCH_CLASS: &str = "SlabSearch";

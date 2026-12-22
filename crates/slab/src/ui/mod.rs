@@ -1,4 +1,5 @@
 //! The window with the controls. A program of its own that ends when it is closed, so it costs nothing while you do not look at it.
+mod burst;
 mod details;
 #[cfg(feature = "drive")]
 mod drive;
@@ -571,6 +572,8 @@ struct Shell {
     input: egui_winit::State,
     app: App,
     painted: Option<Palette>,
+    /// The change to another look, while it lasts.
+    burst: Option<burst::Burst>,
 }
 
 struct Main {
@@ -690,13 +693,13 @@ impl Main {
             attribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
             attribute(handle, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         }
-        Ok(Shell { window, gpu, chain, glass: over, back: None, painter, input, app, painted: None })
+        Ok(Shell { window, gpu, chain, glass: over, back: None, painter, input, app, painted: None, burst: None })
     }
 }
 
 impl Shell {
     fn resize(&mut self, w: u32, h: u32) {
-        self.back = None;
+        (self.back, self.burst) = (None, None);
         self.gpu.unbind_textures();
         unsafe {
             self.gpu.ctx.OMSetRenderTargets(None, None);
@@ -708,9 +711,14 @@ impl Shell {
     }
 
     /// Draws one picture. Returns how long until the next one is due.
-    fn draw(&mut self, el: &ActiveEventLoop, raw: RawInput) -> Result<Duration> {
+    fn draw(&mut self, el: &ActiveEventLoop, mut raw: RawInput) -> Result<Duration> {
         let ctx = self.app.ctx.clone();
         let app = &mut self.app;
+        if self.burst.is_some() {
+            // Nobody can see yet what they would click.
+            raw.events.retain(|e| !matches!(e, Event::PointerButton { pressed: true, .. } | Event::Key { pressed: true, .. } | Event::Text(_) | Event::MouseWheel { .. }));
+        }
+        let (worn, making) = (app.worn(), app.trying().is_some());
         let out = ctx.run_ui(raw, |ui| app.frame(ui));
         #[cfg(feature = "drive")]
         out.platform_output.accesskit_update.iter().for_each(drive::see);
@@ -729,14 +737,34 @@ impl Shell {
             self.painter.put(editor::VIEW, srv);
         }
         let p = pal();
+        let step = self.burst.as_mut().and_then(|b| b.at(ctx.time()));
+        if step.is_none() {
+            self.burst = None;
+        }
+        let onto = self.burst.as_ref().map_or(back, |b| &b.after);
         let c = if self.glass.is_some() { [0.0; 4] } else { p.paper.to_array().map(|v| v as f32 / 255.0) };
-        unsafe { self.gpu.ctx.ClearRenderTargetView(&back.rtv, &c) };
-        self.painter.draw(back, &shapes, out.textures_delta, out.pixels_per_point)?;
-        if self.painted != Some(p) {
+        unsafe { self.gpu.ctx.ClearRenderTargetView(&onto.rtv, &c) };
+        self.painter.draw(onto, &shapes, out.textures_delta, out.pixels_per_point)?;
+        if let (Some(b), Some(t)) = (&self.burst, step) {
+            b.draw(&self.gpu, &self.painter.blend, back, t, out.pixels_per_point, p.paper, p.accent);
+        } else if app.worn() != worn && !making && motion() && self.glass.is_none() {
+            // This picture still has the old look.
+            let click = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.content_rect().center());
+            let cache = engine::shader::Cache { dir: Some(settings::cache().join("shaders")) };
+            match burst::Burst::new(&self.gpu, &cache, back, p.paper, p.accent, click) {
+                Ok(b) => self.burst = Some(b),
+                Err(e) => crate::log(&format!("interface: {e}")),
+            }
+        }
+        // The title bar changes when the rest does.
+        if self.painted != Some(p) && !step.is_some_and(burst::Burst::old) {
             self.painted = Some(p);
             if self.glass.is_none() {
                 title_bar(hwnd(&self.window));
             }
+        }
+        if self.burst.is_some() {
+            return Ok(Duration::ZERO);
         }
         Ok(out.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay))
     }

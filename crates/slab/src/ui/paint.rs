@@ -35,7 +35,7 @@ pub struct Painter {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     layout: ID3D11InputLayout,
-    blend: ID3D11BlendState,
+    pub blend: ID3D11BlendState,
     fade: ID3D11BlendState,
     screen: ID3D11Buffer,
     vertices: (ID3D11Buffer, usize),
