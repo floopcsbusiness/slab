@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::core::Interface;
+use windows::core::{Interface, w};
 
 pub fn err<T>(what: &'static str) -> impl FnOnce(windows::core::Error) -> Result<T> {
     move |e| Err(format!("{what}: {e}"))
@@ -630,9 +630,102 @@ pub fn decode_image(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     }
 }
 
+/// Makes a picture smaller until it fits, averaging what falls together.
+pub fn shrink(w: u32, h: u32, px: Vec<u8>, most: u32) -> (u32, u32, Vec<u8>) {
+    let f = most as f32 / w.max(h) as f32;
+    if f >= 1.0 {
+        return (w, h, px);
+    }
+    let size = |v: u32| ((v as f32 * f).round() as u32).max(1);
+    let (tw, th) = (size(w), size(h));
+    let span = |i: u32, from: u32, to: u32| (i as u64 * from as u64 / to as u64) as u32..(((i as u64 + 1) * from as u64).div_ceil(to as u64) as u32).min(from);
+    let mut out = Vec::with_capacity((tw * th * 4) as usize);
+    for y in 0..th {
+        for x in 0..tw {
+            let (mut sum, mut n) = ([0u32; 4], 0);
+            for sy in span(y, h, th) {
+                let row = (sy * w) as usize * 4;
+                for p in px[row + span(x, w, tw).start as usize * 4..row + span(x, w, tw).end as usize * 4].chunks_exact(4) {
+                    // See-through pixels have no colour to add.
+                    (0..3).for_each(|i| sum[i] += p[i] as u32 * p[3] as u32);
+                    sum[3] += p[3] as u32;
+                    n += 1;
+                }
+            }
+            let a = sum[3].max(1);
+            out.extend([(sum[0] / a) as u8, (sum[1] / a) as u8, (sum[2] / a) as u8, (sum[3] / n) as u8]);
+        }
+    }
+    (tw, th, out)
+}
+
+/// Pictures of a GIF with the milliseconds each stays, all the same size and no larger than `most`.
+pub fn decode_gif(data: &[u8], most: u32, frames: usize) -> Result<(u32, u32, Vec<(Vec<u8>, u32)>)> {
+    use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToUInt32WithDefault};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let wic: IWICImagingFactory = dx!("image codecs", CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER))?;
+        let stream = SHCreateMemStream(Some(data)).ok_or("out of memory")?;
+        let dec = dx!("unreadable image", wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand))?;
+        let read = |m: windows::core::Result<IWICMetadataQueryReader>, name: windows::core::PCWSTR| {
+            let mut v = PROPVARIANT::default();
+            m.ok().filter(|m| m.GetMetadataByName(name, &mut v).is_ok()).map_or(0, |_| PropVariantToUInt32WithDefault(&v, 0))
+        };
+        let (w, h) = (read(dec.GetMetadataQueryReader(), w!("/logscrdesc/Width")), read(dec.GetMetadataQueryReader(), w!("/logscrdesc/Height")));
+        if w == 0 || h == 0 || w > 4096 || h > 4096 {
+            return Err("not an animation".into());
+        }
+        let (mut out, mut size) = (Vec::new(), (w, h));
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        for i in 0..dx!("unreadable image", dec.GetFrameCount())?.min(frames as u32) {
+            let f = dx!("unreadable image", dec.GetFrame(i))?;
+            let (x, y) = (read(f.GetMetadataQueryReader(), w!("/imgdesc/Left")), read(f.GetMetadataQueryReader(), w!("/imgdesc/Top")));
+            let (delay, after) = (read(f.GetMetadataQueryReader(), w!("/grctlext/Delay")), read(f.GetMetadataQueryReader(), w!("/grctlext/Disposal")));
+            let conv = dx!("image converter", wic.CreateFormatConverter())?;
+            dx!("image converter", conv.Initialize(&f, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom))?;
+            let (mut fw, mut fh) = (0, 0);
+            dx!("image size", conv.GetSize(&mut fw, &mut fh))?;
+            if fw > 4096 || fh > 4096 {
+                return Err("unreadable image".into());
+            }
+            let mut px = vec![0u8; (fw * fh * 4) as usize];
+            dx!("decode image", conv.CopyPixels(std::ptr::null(), fw * 4, &mut px))?;
+            let before = (after == 3).then(|| canvas.clone());
+            for r in 0..fh.min(h.saturating_sub(y)) {
+                for c in 0..fw.min(w.saturating_sub(x)) {
+                    let (a, b) = (((r * fw + c) * 4) as usize, (((r + y) * w + c + x) * 4) as usize);
+                    if px[a + 3] > 0 {
+                        canvas[b..b + 4].copy_from_slice(&px[a..a + 4]);
+                    }
+                }
+            }
+            let (tw, th, small) = shrink(w, h, canvas.clone(), most);
+            size = (tw, th);
+            // Browsers show very short delays as a tenth of a second.
+            out.push((small, if delay < 2 { 100 } else { delay * 10 }));
+            if let Some(b) = before {
+                canvas = b;
+            } else if after == 2 {
+                for r in y..(y + fh).min(h) {
+                    canvas[((r * w + x.min(w)) * 4) as usize..((r * w + (x + fw).min(w)) * 4) as usize].fill(0);
+                }
+            }
+        }
+        Ok((size.0, size.1, out))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::used_size;
+    use super::{shrink, used_size};
+
+    #[test]
+    fn smaller() {
+        let px: Vec<u8> = (0..16).flat_map(|i| [if i % 4 < 2 { 200 } else { 100 }, 0, 0, 255]).collect();
+        assert_eq!(shrink(4, 4, px.clone(), 2), (2, 2, [200u8, 0, 0, 255, 100, 0, 0, 255].repeat(2)));
+        assert_eq!(shrink(4, 4, px.clone(), 4).2, px);
+        assert_eq!(shrink(300, 7, vec![9; 300 * 7 * 4], 100).0, 100);
+    }
 
     #[test]
     fn padding() {

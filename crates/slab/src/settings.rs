@@ -293,13 +293,25 @@ pub struct Browser {
     pub hidden: BTreeSet<String>,
     pub mature: bool,
     pub blocked: BTreeSet<String>,
+    /// The user's own folders with the wallpapers in them.
+    pub shelves: BTreeMap<String, BTreeSet<String>>,
     pub window: [i32; 4],
     pub maximized: bool,
 }
 
 impl Default for Browser {
     fn default() -> Self {
-        Self { sort: "updated".into(), descending: true, size: 200.0, hidden: BTreeSet::new(), mature: false, blocked: BTreeSet::new(), window: [0; 4], maximized: false }
+        Self {
+            sort: "updated".into(),
+            descending: true,
+            size: 200.0,
+            hidden: BTreeSet::new(),
+            mature: false,
+            blocked: BTreeSet::new(),
+            shelves: BTreeMap::new(),
+            window: [0; 4],
+            maximized: false,
+        }
     }
 }
 

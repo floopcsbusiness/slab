@@ -1,0 +1,554 @@
+//! The page with all wallpapers.
+use super::kit::*;
+use super::library::{Entry, Job, Origin, frame};
+use super::*;
+use crate::settings::Browser;
+use formats::project::Kind;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub struct State {
+    pub search: String,
+    /// The folder that is looked into.
+    pub shelf: Option<String>,
+    new_shelf: String,
+    found: Vec<Rc<Entry>>,
+    /// What the list was made from.
+    made_of: Option<(u64, String, Option<String>, Browser, BTreeSet<String>)>,
+}
+
+const SORTS: [(&str, &str); 6] = [("updated", "Last updated"), ("added", "Subscribed"), ("name", "Name"), ("size", "File size"), ("type", "Type"), ("favorite", "Favorites")];
+
+/// What a wallpaper can be left out for, as the settings write it.
+fn traits(e: &Entry, favorite: bool) -> Vec<String> {
+    let origin = match e.origin {
+        Origin::Workshop => "workshop",
+        Origin::Own => "own",
+        Origin::Official => "official",
+    };
+    let mut t = vec![format!("from:{origin}"), format!("type:{}", if e.p.preset { "preset" } else { e.p.kind.label() }.to_lowercase()), format!("rating:{}", e.p.rating.to_lowercase())];
+    if !favorite {
+        t.push("not:favorite".into());
+    }
+    t
+}
+
+fn matches(e: &Entry, b: &Browser, favorite: bool, words: &[&str]) -> bool {
+    // A wallpaper with several tags stays as long as one of them is wanted.
+    let tags = || e.p.tags.is_empty() || e.p.tags.iter().any(|t| !b.hidden.contains(&format!("tag:{}", t.to_lowercase())));
+    words.iter().all(|w| e.words.contains(w)) && !traits(e, favorite).iter().any(|t| b.hidden.contains(t)) && tags()
+}
+
+impl App {
+    pub fn installed_page(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let side = Frame::new().fill(p.paper).inner_margin(Margin { left: 20, right: 8, top: 18, bottom: 0 });
+        let left = Panel::left("where").exact_size(258.0).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| self.where_panel(ui));
+        let r = left.response.rect;
+        ui.painter().vline(r.max.x - 1.0, r.y_range(), Stroke::new(2.0, p.ink));
+        let open = self.pick.as_ref().and_then(|k| self.library.get(k)).cloned();
+        let wide = follow(ui.ctx(), Id::unique("details wide"), open.is_some() as u8 as f32, 0.3, RISE) * 372.0;
+        if wide > 1.0 {
+            let right = Panel::right("details").exact_size(wide).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.paper)).show(ui, |ui| {
+                let all = Rect::from_min_size(ui.max_rect().min, vec2(372.0, ui.max_rect().height()));
+                ui.shrink_clip_rect(ui.max_rect());
+                let mut inner = ui.new_child(UiBuilder::new().max_rect(all.shrink2(vec2(0.0, 0.0))));
+                if let Some(e) = open {
+                    self.details_panel(&mut inner, &e);
+                }
+            });
+            let r = right.response.rect;
+            ui.painter().vline(r.min.x + 1.0, r.y_range(), Stroke::new(2.0, p.ink));
+        }
+        CentralPanel::no_frame().show(ui, |ui| {
+            Frame::new().inner_margin(Margin { left: 20, right: 10, top: 18, bottom: 0 }).show(ui, |ui| {
+                rising(ui, Id::unique("installed"), 0.0, |ui| {
+                    self.refresh_list();
+                    self.toolbar(ui);
+                    ui.add_space(6.0);
+                    self.grid(ui);
+                })
+            });
+        });
+    }
+
+    fn refresh_list(&mut self) {
+        let b = &self.set.browser;
+        let now = (self.library.version, self.installed.search.to_lowercase(), self.installed.shelf.clone(), b.clone(), self.set.favorites.clone());
+        if self.installed.made_of.as_ref() == Some(&now) {
+            return;
+        }
+        let words: Vec<&str> = now.1.split_whitespace().collect();
+        let favorite = |e: &Entry| self.set.favorites.contains(&e.key);
+        let shelf = now.2.as_ref().and_then(|s| b.shelves.get(s));
+        let mut found: Vec<Rc<Entry>> = self.library.all.iter().filter(|e| matches(e, b, favorite(e), &words) && shelf.is_none_or(|s| s.contains(&e.key))).cloned().collect();
+        let name = |e: &Rc<Entry>| e.p.title.to_lowercase();
+        let size = |e: &Rc<Entry>| self.library.sizes.get(&e.key).copied().unwrap_or(0);
+        found.sort_by_cached_key(name);
+        match b.sort.as_str() {
+            "name" => {}
+            "added" => found.sort_by_key(|e| e.added),
+            "size" => found.sort_by_key(size),
+            "type" => found.sort_by_key(|e| (e.p.kind.label(), e.p.preset)),
+            "favorite" => found.sort_by_key(|e| favorite(e)),
+            _ => found.sort_by_key(|e| e.updated),
+        }
+        if b.descending {
+            found.reverse();
+        }
+        self.installed.found = found;
+        self.installed.made_of = Some(now);
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) {
+        // Two rows when there is not enough room for one.
+        let wide = ui.available_width();
+        let narrow = wide < 700.0;
+        if narrow {
+            self.search_field(ui, wide - 12.0);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            if !narrow {
+                self.search_field(ui, (wide - 490.0).min(420.0));
+            }
+            let sorts: Vec<(String, String)> = SORTS.iter().map(|(k, s)| (k.to_string(), s.to_string())).collect();
+            choose(ui, "sort", &mut self.set.browser.sort, &sorts, if narrow { 150.0 } else { 170.0 });
+            let down = self.set.browser.descending;
+            if Push::icon(if down { DOWN } else { UP }).small().named(ui, if down { "Largest or newest first" } else { "Smallest or oldest first" }).clicked() {
+                self.set.browser.descending = !down;
+            }
+            if Push::icon(REFRESH).small().named(ui, "Look for new wallpapers").clicked() {
+                self.library.look(self.set.steam(), places(&self.set));
+            }
+            let n = self.installed.found.len();
+            text(ui, &if n == self.library.all.len() { n.to_string() } else { format!("{n} of {}", self.library.all.len()) }, 12.0, pal().soft);
+            if ui.available_width() > 160.0 {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    let mut size = self.set.browser.size as f64;
+                    ui.allocate_ui_with_layout(vec2(150.0, 24.0), egui::Layout::left_to_right(Align::Center), |ui| {
+                        if slider(ui, &mut size, 120.0..=340.0, 10.0, Some(200.0), "Size of the pictures").changed() {
+                            self.set.browser.size = size as f32;
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn search_field(&mut self, ui: &mut Ui, wide: f32) {
+        let f = field(ui, &mut self.installed.search, "Search", wide, Some(SEARCH));
+        if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            f.request_focus();
+        }
+    }
+
+    fn grid(&mut self, ui: &mut Ui) {
+        let found = self.installed.found.clone();
+        if found.is_empty() {
+            return self.nothing(ui);
+        }
+        let gap = 18.0;
+        // Room for the bar, and for cards that rise under the pointer.
+        let wide = ui.available_width() - 24.0;
+        let n = ((wide + gap) / (self.set.browser.size + gap)).floor().max(1.0);
+        let cell = (wide - gap * (n - 1.0)) / n;
+        let high = cell + 36.0;
+        let rows = (found.len() as f32 / n).ceil();
+        let on = self.shown().map(|s| s.folder.clone());
+        ScrollArea::vertical().auto_shrink(false).id_salt("grid").show_viewport(ui, |ui, view| {
+            ui.set_height(rows * (high + gap) + 20.0);
+            let top = ui.max_rect().min + vec2(6.0, 8.0);
+            let first = ((view.min.y / (high + gap)).floor().max(0.0) * n) as usize;
+            let last = (((view.max.y / (high + gap)).ceil() + 1.0) * n) as usize;
+            for (i, e) in found.iter().enumerate().take(last).skip(first) {
+                let id = Id::unique(("card", &e.key));
+                let (col, row) = (i as f32 % n, (i as f32 / n).floor());
+                // Cards walk to their new place when the list changes.
+                let x = follow(ui.ctx(), id.with("x"), col * (cell + gap), 0.35, LIFT);
+                let y = follow(ui.ctx(), id.with("y"), row * (high + gap), 0.35, LIFT);
+                let late = ((i - first) as f32 * 0.02).min(0.4);
+                let rect = Rect::from_min_size(top + vec2(x, y), vec2(cell, high));
+                self.card(ui, id, rect, e, late, on.as_deref() == Some(&e.key));
+            }
+        });
+    }
+
+    fn nothing(&mut self, ui: &mut Ui) {
+        ui.add_space(60.0);
+        ui.vertical_centered(|ui| {
+            if !self.library.ready {
+                text(ui, "LOOKING FOR WALLPAPERS", 15.0, pal().ink);
+                working(ui);
+            } else if self.library.all.is_empty() {
+                text(ui, "NO WALLPAPERS FOUND", 18.0, pal().ink);
+                let about = if self.set.steam().is_none() { "Steam was not found. Choose its folder in the settings." } else { "Subscribe to some in the Steam Workshop, or add a folder in the settings." };
+                text(ui, about, 13.0, pal().soft);
+            } else {
+                text(ui, "NOTHING MATCHES", 18.0, pal().ink);
+                ui.add_space(10.0);
+                if ui.add(Push::new("Show everything")).clicked() {
+                    self.show_everything();
+                }
+            }
+        });
+    }
+
+    fn show_everything(&mut self) {
+        self.installed.search.clear();
+        self.installed.shelf = None;
+        self.set.browser.hidden.clear();
+    }
+
+    fn card(&mut self, ui: &mut Ui, id: Id, rect: Rect, e: &Rc<Entry>, late: f32, on: bool) {
+        let p = pal();
+        let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &e.p.title));
+        if r.gained_focus() {
+            r.scroll_to_me(None);
+        }
+        let t = appear(ui.ctx(), id.with("in"), late, 0.45, RISE);
+        let picked = self.pick.as_deref() == Some(&e.key);
+        let mut part = ui.new_child(UiBuilder::new().max_rect(rect));
+        part.multiply_opacity(t);
+        let rect = rect.translate(vec2(0.0, 16.0 * (1.0 - t)));
+        let (mut face, up) = lift(&part, rect, &r, 4.0);
+        let held = follow(ui.ctx(), id.with("picked"), picked as u8 as f32, 0.25, LIFT);
+        if held > 0.0 && up < 1.0 {
+            // Stays up as long as it is chosen.
+            part.painter().rect_filled(rect, 0.0, mix(p.ink, p.accent, up));
+            face = face.translate(Vec2::splat(-4.0 * held * (1.0 - up)));
+        }
+        let paint = part.painter();
+        paint.rect_filled(face, 0.0, p.surface);
+        let image = Rect::from_min_max(face.min, pos2(face.max.x, face.max.y - 36.0 * face.height() / rect.height()));
+        let moves = r.hovered() && e.p.preview.as_ref().is_some_and(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")));
+        self.picture(ui.ctx(), paint, id, image, e, moves);
+        let line = mix(p.ink, p.accent, up.max(on as u8 as f32));
+        paint.hline(face.x_range(), image.max.y, Stroke::new(2.0, line));
+        paint.rect_stroke(face, 0.0, Stroke::new(2.0, line), StrokeKind::Inside);
+        let g = caps(paint, &e.p.title, medium(11.5), p.ink, face.width() - 20.0, 1);
+        paint.galley(pos2(face.min.x + 10.0, (image.max.y + face.max.y - g.size().y) / 2.0), g, p.ink);
+        if on {
+            tag(paint, image.left_top() + vec2(8.0, 8.0), "On", p.accent, Color32::WHITE);
+        }
+        let kind = if e.p.preset { "PRESET" } else { e.p.kind.label() };
+        tag(paint, pos2(image.min.x + 8.0, image.max.y - 27.0), kind, p.ink, p.paper);
+        // The star shows itself when the pointer comes, or when it is set.
+        let favorite = self.set.favorites.contains(&e.key);
+        let near = ui.rect_contains_pointer(rect);
+        let star = follow(ui.ctx(), id.with("star"), (near || favorite) as u8 as f32, 0.2, LIFT);
+        if star > 0.01 {
+            let spot = Rect::from_min_size(pos2(image.max.x - 34.0, image.min.y + 8.0), Vec2::splat(26.0));
+            let s = ui.interact(spot, id.with("star button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            s.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, favorite, format!("Favorite: {}", e.p.title)));
+            if s.clicked() {
+                self.favorite(&e.key);
+                kick(ui.ctx(), id.with("star jump"), 1.0, 0.0, 0.5);
+            }
+            let jump = follow(ui.ctx(), id.with("star jump"), 0.0, 0.5, SPRING);
+            let mut top = ui.new_child(UiBuilder::new().max_rect(rect));
+            top.multiply_opacity(star * t);
+            top.painter().rect_filled(spot.expand(jump * 5.0), 0.0, p.paper);
+            top.painter().rect_stroke(spot.expand(jump * 5.0), 0.0, Stroke::new(2.0, if s.hovered() { p.accent } else { p.ink }), StrokeKind::Inside);
+            icon(top.painter(), spot.center(), 13.0 + jump * 9.0, if favorite { STAR } else { STAR_OFF }, if favorite { p.accent } else { p.ink });
+        }
+        ring(ui, rect.shrink(3.0), &r);
+        if r.clicked() {
+            self.pick = Some(e.key.clone());
+            if e.p.kind == Kind::Application {
+                self.say("Wallpapers that are programs are not supported", true);
+            } else if !on {
+                self.show_there(Action::Wallpaper(e.key.clone()));
+            }
+        }
+        if r.secondary_clicked() {
+            self.pick = Some(e.key.clone());
+        }
+        r.context_menu(|ui| self.card_menu(ui, e, favorite));
+    }
+
+    /// Draws a wallpaper's preview so that it fills `rect`.
+    pub fn picture(&mut self, ctx: &Context, paint: &Painter, id: Id, rect: Rect, e: &Entry, moves: bool) {
+        let p = pal();
+        let Some(file) = &e.p.preview else {
+            icon(paint, rect.center(), rect.width() * 0.35, if e.p.kind == Kind::Video { PLAY } else { SCREEN }, p.soft);
+            return;
+        };
+        let film = moves.then(|| self.pictures.get(Job::Film(file.clone()))).flatten().filter(|f| !f.is_empty());
+        let shown = match film {
+            Some(f) => {
+                ctx.request_repaint_after(Duration::from_millis(30));
+                let now = ctx.time();
+                let start = ctx.data_mut(|d| *d.get_temp_mut_or(id.with("film"), now));
+                Some(f[frame(f, now - start)].0.clone())
+            }
+            None => self.pictures.get(Job::Still(file.clone())).and_then(|f| f.first()).map(|f| f.0.clone()),
+        };
+        let Some(tex) = shown else { return };
+        let t = appear(ctx, id.with("picture"), 0.0, 0.25, EASE);
+        filled(paint, rect, &tex, t);
+    }
+
+    pub fn favorite(&mut self, key: &str) {
+        if !self.set.favorites.remove(key) {
+            self.set.favorites.insert(key.to_owned());
+        }
+    }
+
+    fn card_menu(&mut self, ui: &mut Ui, e: &Rc<Entry>, favorite: bool) {
+        ui.set_width(230.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let id = Id::unique("card menu");
+        let mut i = 0;
+        let mut line = |ui: &mut Ui, s: &str| {
+            i += 1;
+            let c = row(ui, id.with(i), s, false).clicked();
+            if c {
+                ui.close();
+            }
+            c
+        };
+        let screens = self.link.state.screens.clone();
+        if self.set.layout == Layout::Separate && screens.len() > 1 {
+            for s in &screens {
+                if line(ui, &format!("Show on {}", s.name)) {
+                    self.ask(Ask::Show { screen: Some(s.id.clone()), what: Action::Wallpaper(e.key.clone()) });
+                }
+            }
+        }
+        if line(ui, "Play in a window") {
+            self.in_window(e);
+        }
+        if line(ui, if favorite { "No longer a favorite" } else { "Favorite" }) {
+            self.favorite(&e.key);
+        }
+        for list in self.set.playlists.clone() {
+            if line(ui, &format!("Add to {}", list.name)) {
+                self.add_to(&list.name, &e.key);
+            }
+        }
+        for name in self.set.browser.shelves.keys().cloned().collect::<Vec<_>>() {
+            let shelf = self.set.browser.shelves.entry(name.clone()).or_default();
+            let inside = shelf.contains(&e.key);
+            if line(ui, &format!("{} folder {name}", if inside { "Take out of" } else { "Put in" })) && !shelf.remove(&e.key) {
+                shelf.insert(e.key.clone());
+            }
+        }
+        if line(ui, "Open its files") {
+            open_outside(&e.p.dir.to_string_lossy());
+        }
+        if e.origin == Origin::Workshop && line(ui, "Workshop page") {
+            workshop_page(&e.p.id);
+        }
+    }
+
+    pub fn in_window(&mut self, e: &Entry) {
+        self.ask(Ask::Window { folder: e.key.clone(), title: e.p.title.clone(), rect: [120, 120, 1280, 720] });
+    }
+
+    pub fn add_to(&mut self, list: &str, key: &str) {
+        if let Some(l) = self.set.playlists.iter_mut().find(|l| l.name == list) {
+            l.items.push(settings::Item { folder: key.to_owned(), at: 0 });
+            let n = l.items.len();
+            self.say(format!("Added to {list}, which now has {n}"), false);
+        }
+    }
+
+    fn where_panel(&mut self, ui: &mut Ui) {
+        ScrollArea::vertical().auto_shrink(false).id_salt("where").show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
+            rising(ui, Id::unique("where"), 0.0, |ui| self.screen_map(ui));
+            ui.add_space(10.0);
+            rising(ui, Id::unique("filters"), 0.06, |ui| self.filters(ui));
+            ui.add_space(24.0);
+        });
+    }
+
+    fn screen_map(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let screens = self.link.state.screens.clone();
+        heading(ui, if screens.len() > 1 { "Screens" } else { "Screen" });
+        let wide = ui.available_width();
+        let l = screens.iter().map(|s| s.rect[0]).min().unwrap_or(0) as f32;
+        let t = screens.iter().map(|s| s.rect[1]).min().unwrap_or(0) as f32;
+        let r = screens.iter().map(|s| s.rect[0] + s.rect[2]).max().unwrap_or(1) as f32;
+        let b = screens.iter().map(|s| s.rect[1] + s.rect[3]).max().unwrap_or(1) as f32;
+        let scale = ((wide - 8.0) / (r - l).max(1.0)).min(170.0 / (b - t).max(1.0));
+        let (area, _) = ui.allocate_exact_size(vec2(wide, (b - t) * scale + 6.0), Sense::hover());
+        let separate = self.set.layout == Layout::Separate;
+        for (i, s) in screens.iter().enumerate() {
+            let [x, y, w, h] = s.rect.map(|v| v as f32 * scale);
+            let rect = Rect::from_min_size(area.min + vec2(x - l * scale + 4.0, y - t * scale + 3.0), vec2(w, h)).shrink(2.0);
+            let id = Id::unique(("screen", &s.id));
+            let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let chosen = !separate || i == self.screen.min(screens.len() - 1);
+            r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, chosen, &s.name));
+            if r.clicked() {
+                self.screen = i;
+            }
+            let (face, up) = lift(ui, rect, &r, if screens.len() > 1 { 3.0 } else { 0.0 });
+            ui.painter().rect_filled(face, 0.0, p.surface);
+            let area = if separate { s.id.as_str() } else { settings::ALL };
+            let shown = self.link.state.shown.iter().find(|x| x.area == area).cloned();
+            if let Some(e) = shown.as_ref().and_then(|x| self.library.get(&x.folder)).cloned() {
+                let paint = ui.painter().with_clip_rect(face.intersect(ui.clip_rect()));
+                self.picture(ui.ctx(), &paint, id.with(&e.key), face, &e, false);
+            }
+            let line = if chosen { p.accent } else { mix(p.ink, p.accent, up) };
+            ui.painter().rect_stroke(face, 0.0, Stroke::new(if chosen { 3.0 } else { 2.0 }, line), StrokeKind::Inside);
+            tag(ui.painter(), face.left_top() + vec2(8.0, 8.0), &(i + 1).to_string(), if chosen { p.accent } else { p.ink }, if chosen { Color32::WHITE } else { p.paper });
+            ring(ui, rect.shrink(4.0), &r);
+        }
+        let now = self.screen.min(screens.len().saturating_sub(1));
+        if let Some(s) = screens.get(now) {
+            let name = if separate { s.name.clone() } else { "All screens".into() };
+            label(ui, &format!("{name}  {}x{}  {} Hz", s.rect[2], s.rect[3], s.hz));
+        }
+        let shown = self.shown().cloned().unwrap_or_default();
+        let title = self.library.get(&shown.folder).map_or(String::new(), |e| e.p.title.clone());
+        let state = match (&shown.problem, shown.loading, shown.what) {
+            (Some(e), ..) => (e.clone(), p.deep),
+            _ if shown.folder.is_empty() => ("Nothing is shown here yet".into(), p.soft),
+            (_, true, _) => ("Loading".into(), p.soft),
+            (.., Do::Run) => ("Playing".into(), p.soft),
+            (.., Do::Mute) => ("Playing without sound".into(), p.soft),
+            (.., Do::Pause) => ("Paused".into(), p.soft),
+            (.., Do::Stop) => ("Stopped".into(), p.soft),
+        };
+        if !title.is_empty() {
+            let g = caps(ui.painter(), &title, medium(12.5), p.ink, ui.available_width(), 2);
+            let (rect, r) = ui.allocate_exact_size(g.size(), Sense::click());
+            r.widget_info(|| WidgetInfo::labeled(Role::Link, true, &title));
+            ui.painter().galley(rect.min, g, if r.hovered() { p.accent } else { p.ink });
+            if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                self.pick = Some(shown.folder.clone());
+            }
+        }
+        text(ui, &state.0, 11.5, state.1);
+        if !shown.folder.is_empty() {
+            ui.horizontal(|ui| {
+                if ui.add(Push::new("Remove").small()).clicked() {
+                    let screen = self.area();
+                    self.ask(Ask::Clear { screen });
+                }
+            });
+        }
+        if screens.len() > 1 {
+            segments(ui, "layout", &mut self.set.layout, &[(Layout::Separate, "Each"), (Layout::Same, "Same"), (Layout::Span, "Span")], 11.0);
+        }
+    }
+
+    fn filters(&mut self, ui: &mut Ui) {
+        let hidden = {
+            let words: Vec<&str> = Vec::new();
+            let b = Browser { hidden: self.set.browser.hidden.clone(), ..Default::default() };
+            self.library.all.iter().filter(|e| !matches(e, &b, self.set.favorites.contains(&e.key), &words)).count()
+        };
+        heading(ui, "Folders");
+        let mut gone = None;
+        let any = !self.set.browser.shelves.is_empty();
+        any.then(|| ui.horizontal_wrapped(|ui| {
+            for (name, inside) in &self.set.browser.shelves {
+                let on = self.installed.shelf.as_ref() == Some(name);
+                let r = chip(ui, &format!("{name} {}", inside.len()), on);
+                if r.clicked() {
+                    self.installed.shelf = (!on).then(|| name.clone());
+                }
+                r.context_menu(|ui| {
+                    ui.set_width(170.0);
+                    if row(ui, Id::unique("remove shelf"), "Remove folder", false).clicked() {
+                        gone = Some(name.clone());
+                        ui.close();
+                    }
+                });
+            }
+        }));
+        if let Some(g) = gone {
+            self.set.browser.shelves.remove(&g);
+            self.installed.shelf = self.installed.shelf.take().filter(|s| *s != g);
+        }
+        ui.horizontal(|ui| {
+            let r = field(ui, &mut self.installed.new_shelf, "New folder", 170.0, None);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (Push::icon(PLUS).small().named(ui, "Make this folder").clicked() || enter) && !self.installed.new_shelf.trim().is_empty() {
+                let n = std::mem::take(&mut self.installed.new_shelf);
+                self.set.browser.shelves.entry(n.trim().to_owned()).or_default();
+            }
+        });
+        ui.add_space(8.0);
+        heading(ui, "Show");
+        let mut set = |ui: &mut Ui, title: &str, items: &[(String, String)]| {
+            if items.is_empty() {
+                return;
+            }
+            label(ui, title);
+            ui.horizontal_wrapped(|ui| {
+                for (key, name) in items {
+                    let on = !self.set.browser.hidden.contains(key);
+                    let r = filter(ui, name, on);
+                    if r.clicked() {
+                        if on { self.set.browser.hidden.insert(key.clone()) } else { self.set.browser.hidden.remove(key) };
+                    }
+                    if r.secondary_clicked() {
+                        // Only this one, or everything again.
+                        let others: Vec<_> = items.iter().filter(|(k, _)| k != key).map(|(k, _)| k.clone()).collect();
+                        let alone = on && others.iter().all(|o| self.set.browser.hidden.contains(o));
+                        self.set.browser.hidden.remove(key);
+                        others.into_iter().for_each(|o| _ = if alone { self.set.browser.hidden.remove(&o) } else { self.set.browser.hidden.insert(o) });
+                    }
+                    r.on_hover_ui(|ui| _ = text(ui, "Right-click for only this one", 12.0, pal().ink));
+                }
+            });
+        };
+        let pair = |k: &str, n: &str| (k.to_owned(), n.to_owned());
+        set(ui, "Type", &[pair("type:scene", "Scene"), pair("type:video", "Video"), pair("type:web", "Web"), pair("type:preset", "Preset")]);
+        set(ui, "From", &[pair("from:workshop", "Workshop"), pair("from:own", "My own"), pair("from:official", "Official")]);
+        set(ui, "Rated", &[pair("rating:everyone", "Everyone"), pair("rating:questionable", "Questionable"), pair("rating:mature", "Mature")]);
+        set(ui, "Also", &[pair("not:favorite", "Not a favorite")]);
+        let mut tags: Vec<(String, usize)> = Vec::new();
+        for t in self.library.all.iter().flat_map(|e| &e.p.tags) {
+            match tags.iter_mut().find(|x| x.0 == *t) {
+                Some(x) => x.1 += 1,
+                None => tags.push((t.clone(), 1)),
+            }
+        }
+        tags.sort_by_key(|t| std::cmp::Reverse(t.1));
+        let tags: Vec<_> = tags.into_iter().map(|(t, _)| (format!("tag:{}", t.to_lowercase()), t)).collect();
+        set(ui, "Tags", &tags);
+        if hidden > 0 {
+            ui.add_space(6.0);
+            if ui.add(Push::new(&format!("{hidden} hidden, show")).small()).clicked() {
+                self.set.browser.hidden.clear();
+            }
+        }
+    }
+}
+
+/// A filled word on a picture.
+pub fn tag(p: &Painter, at: Pos2, s: &str, back: Color32, word: Color32) {
+    let g = caps(p, s, medium(10.0), word, 200.0, 1);
+    p.rect_filled(Rect::from_min_size(at, g.size() + vec2(10.0, 5.0)), 0.0, back);
+    p.galley(at + vec2(5.0, 2.5), g, word);
+}
+
+/// Draws a texture so that it fills `rect` without being stretched.
+pub fn filled(p: &Painter, rect: Rect, tex: &TextureHandle, opacity: f32) {
+    let s = tex.resolution_vec2();
+    let k = (rect.width() / s.x).max(rect.height() / s.y);
+    let part = vec2(rect.width() / k / s.x, rect.height() / k / s.y);
+    p.image(tex.id(), rect, Rect::from_center_size(pos2(0.5, 0.5), part), Color32::WHITE.gamma_multiply(opacity));
+}
+
+/// Blocks that jump one after the other while something loads.
+pub fn working(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(90.0, 40.0), Sense::hover());
+    for i in 0..5 {
+        let t = (ui.ctx().time() as f32 * 1.6 - i as f32 * 0.14).rem_euclid(1.6).min(1.0);
+        let up = (t * std::f32::consts::PI).sin() * 14.0;
+        let at = pos2(rect.min.x + 9.0 + i as f32 * 18.0, rect.max.y - 10.0 - up);
+        ui.painter().rect_filled(Rect::from_center_size(at, Vec2::splat(11.0)), 0.0, if i == 2 { pal().accent } else { pal().ink });
+    }
+    ui.ctx().request_repaint();
+}

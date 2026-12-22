@@ -11,6 +11,7 @@ mod saver;
 mod screens;
 mod settings;
 mod tray;
+mod ui;
 mod wall;
 
 use formats::Result;
@@ -36,12 +37,13 @@ fn main() {
         "--uninstall" => install::uninstall(),
         "-control" | "--control" => command(&a[1..]),
         // Windows starts screensavers with /s, /p <window> and /c, sometimes as /p:<window>.
+        s if s.starts_with("/c") => ui::run(ui::Page::Settings),
         s if s.starts_with("/s") => saver::run(None),
         s if s.starts_with("/p") => {
             let id = s.split(':').nth(1).map(str::to_owned).or(a.get(1).cloned()).and_then(|v| v.parse::<isize>().ok());
             id.map_or(Err("which window?".into()), |h| saver::run(Some(HWND(h as _))))
         }
-        _ => player_window().map(|_| ()),
+        _ => player_window().and_then(|_| ui::run(ui::Page::Installed)),
     };
     if let Err(e) = done {
         log(&e);

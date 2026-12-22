@@ -164,6 +164,26 @@ unsafe extern "system" fn look(h: HWND, p: LPARAM) -> BOOL {
     true.into()
 }
 
+/// Programs with a window, for choosing one.
+pub fn open_programs() -> Vec<String> {
+    unsafe extern "system" fn add(h: HWND, p: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(p.0 as *mut std::collections::BTreeSet<String>) };
+        unsafe {
+            let (mut cloaked, mut id) = (0u32, 0);
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+            let tool = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
+            if IsWindowVisible(h).as_bool() && cloaked == 0 && !tool && GetWindowTextLengthW(h) > 0 && !furniture(&class(h)) {
+                GetWindowThreadProcessId(h, Some(&mut id));
+                out.insert(program(id).to_lowercase());
+            }
+        }
+        true.into()
+    }
+    let mut out = std::collections::BTreeSet::<String>::new();
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut out as isize)) };
+    out.into_iter().filter(|n| !n.is_empty() && n != "slab.exe").collect()
+}
+
 /// All running programs: id, parent's id, file name.
 fn processes() -> Vec<(u32, u32, String)> {
     let mut out = Vec::new();
