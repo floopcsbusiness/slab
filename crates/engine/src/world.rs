@@ -185,8 +185,8 @@ pub struct Object {
     pub size: [f32; 2],
     pub blend_mode: i32,
     pub effects: Vec<Effect>,
-    /// Overrides for the layer's own material.
-    pub material: EffectPass,
+    /// Overrides for the layer's own material; 3D models have one per part.
+    pub materials: Vec<EffectPass>,
     /// Everything that is not a field of its own, by its name in the scene file.
     pub props: Props,
     /// Particle adjustments, by name.
@@ -210,7 +210,8 @@ pub enum Slot {
     General(Rc<str>),
     EffectVisible(usize, usize),
     Constant(usize, usize, usize, Rc<str>),
-    Material(usize, Rc<str>),
+    /// Layer, part, name.
+    Material(usize, usize, Rc<str>),
     Instance(usize, Rc<str>),
     /// A puppet animation: layer, position in its list, `visible`, `blend` or `rate`.
     Animation(usize, usize, Rc<str>),
@@ -221,20 +222,20 @@ impl Slot {
     pub fn object(&self) -> Option<usize> {
         match self {
             Self::General(_) => None,
-            Self::Object(o, _) | Self::EffectVisible(o, _) | Self::Constant(o, ..) | Self::Material(o, _) | Self::Instance(o, _) | Self::Animation(o, ..) => Some(*o),
+            Self::Object(o, _) | Self::EffectVisible(o, _) | Self::Constant(o, ..) | Self::Material(o, ..) | Self::Instance(o, _) | Self::Animation(o, ..) => Some(*o),
         }
     }
     /// Whether two properties belong to the same thing.
     pub fn beside(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Constant(a, b, c, _), Self::Constant(x, y, z, _)) => (a, b, c) == (x, y, z),
-            (Self::EffectVisible(a, b), Self::EffectVisible(x, y)) | (Self::Animation(a, b, _), Self::Animation(x, y, _)) => (a, b) == (x, y),
+            (Self::EffectVisible(a, b), Self::EffectVisible(x, y)) | (Self::Animation(a, b, _), Self::Animation(x, y, _)) | (Self::Material(a, b, _), Self::Material(x, y, _)) => (a, b) == (x, y),
             _ => std::mem::discriminant(self) == std::mem::discriminant(other) && self.object() == other.object(),
         }
     }
     pub fn name(&self) -> &str {
         match self {
-            Self::Object(_, n) | Self::General(n) | Self::Constant(.., n) | Self::Material(_, n) | Self::Instance(_, n) | Self::Animation(.., n) => n,
+            Self::Object(_, n) | Self::General(n) | Self::Constant(.., n) | Self::Material(.., n) | Self::Instance(_, n) | Self::Animation(.., n) => n,
             Self::EffectVisible(..) => "visible",
         }
     }
@@ -428,7 +429,7 @@ impl World {
             size: vec2(&o["size"]).unwrap_or([0.0; 2]),
             blend_mode: json::num(&o["colorBlendMode"]).unwrap_or(0.0) as i32,
             effects: Vec::new(),
-            material: EffectPass::default(),
+            materials: vec![EffectPass::default()],
             props: Props::default(),
             instance: Props::default(),
             puppet: None,
@@ -451,12 +452,21 @@ impl World {
         for (k, v) in o.as_object().into_iter().flatten().filter(|(k, v)| !SKIP.contains(&k.as_str()) && !v.is_null()) {
             self.bind(Slot::Object(i, k.as_str().into()), Setting::parse(v));
         }
-        let bones = match kind {
-            Kind::Image => o["image"].as_str().and_then(|m| self.files.json(m).ok()).and_then(|m| Some(m["puppet"].as_str()?.to_owned())),
-            Kind::Model => o["model"].as_str().map(str::to_owned),
-            _ => None,
+        let model = o["image"].as_str().filter(|_| kind == Kind::Image).and_then(|m| self.files.json(m).ok()).unwrap_or(Value::Null);
+        let bones = if kind == Kind::Model { o["model"].as_str() } else { model["puppet"].as_str() }.and_then(|f| self.model(f));
+        let parts: Vec<String> = match (&bones, model["material"].as_str()) {
+            (Some(m), None) => m.meshes.iter().map(|m| m.material.clone()).collect(),
+            (_, own) => own.map(str::to_owned).into_iter().collect(),
         };
-        self.objects[i].puppet = bones.and_then(|f| self.model(&f)).filter(|m| !m.bones.is_empty()).map(Puppet::new);
+        self.objects[i].materials.resize(parts.len().max(1), EffectPass::default());
+        for (part, file) in parts.iter().enumerate() {
+            let Ok(m) = self.files.json(file) else { continue };
+            // Fixed values are read when the material is loaded; these can change later.
+            for (k, s) in EffectPass::parse(&m["passes"][0]).1.into_iter().filter(|(_, s)| s.dynamic()) {
+                self.bind(Slot::Material(i, part, k), s);
+            }
+        }
+        self.objects[i].puppet = bones.filter(|m| !m.bones.is_empty()).map(Puppet::new);
         for v in o["animationlayers"].as_array().into_iter().flatten() {
             let Some(l) = self.objects[i].puppet.as_mut().and_then(|p| p.add_layer(v)) else { continue };
             for k in ["visible", "blend", "rate"] {
@@ -470,9 +480,10 @@ impl World {
         }
         if o["instance"].is_object() {
             let (pass, constants) = EffectPass::parse(&o["instance"]);
-            self.objects[i].material = pass;
+            let constants_so_far = std::mem::take(&mut self.objects[i].materials[0].constants);
+            self.objects[i].materials[0] = EffectPass { constants: constants_so_far, ..pass };
             for (k, s) in constants {
-                self.bind(Slot::Material(i, k), s);
+                self.bind(Slot::Material(i, 0, k), s);
             }
         }
         for (e, fx) in o["effects"].as_array().into_iter().flatten().filter(|e| e["file"].is_string()).enumerate() {
@@ -515,6 +526,11 @@ impl World {
         m
     }
 
+    /// A model that belongs to one of the layers.
+    pub fn loaded(&self, name: &str) -> Option<Rc<Mdl>> {
+        self.models.get(name).cloned().flatten()
+    }
+
     /// Turns parent ids into indices.
     pub fn link_parents(&mut self, layers: std::ops::Range<usize>) {
         for i in layers {
@@ -552,7 +568,7 @@ impl World {
             Slot::General(n) => self.general.get(n).cloned(),
             Slot::EffectVisible(o, e) => Some(Val::Bool(self.objects.get(*o)?.effects.get(*e)?.visible)),
             Slot::Constant(o, e, p, n) => self.objects.get(*o)?.effects.get(*e)?.passes.get(*p)?.constants.get(n).cloned(),
-            Slot::Material(o, n) => self.objects.get(*o)?.material.constants.get(n).cloned(),
+            Slot::Material(o, p, n) => self.objects.get(*o)?.materials.get(*p)?.constants.get(n).cloned(),
             Slot::Instance(o, n) => self.objects.get(*o)?.instance.get(n).cloned(),
             Slot::Object(o, n) => self.objects.get(*o)?.get(n),
             Slot::Animation(o, l, n) => {
@@ -593,9 +609,9 @@ impl World {
                     }
                 }
             }
-            Slot::Material(o, n) => {
-                if let Some(o) = self.objects.get_mut(*o) {
-                    o.material.constants.set(n, v);
+            Slot::Material(o, p, n) => {
+                if let Some(m) = self.objects.get_mut(*o).and_then(|o| o.materials.get_mut(*p)) {
+                    m.constants.set(n, v);
                 }
             }
             Slot::Instance(o, n) => {
@@ -726,7 +742,7 @@ impl World {
     /// The file behind the first texture of an image layer.
     pub fn picture(&self, i: usize) -> Option<Vec<u8>> {
         let o = self.objects.get(i)?;
-        let given = o.material.textures.first().cloned().flatten();
+        let given = o.materials[0].textures.first().cloned().flatten();
         let name = given.or_else(|| {
             let model = self.files.json(o.json["image"].as_str()?).ok()?;
             let material = self.files.json(model["material"].as_str()?).ok()?;
@@ -821,12 +837,13 @@ impl World {
         let (from, dir) = match self.ortho {
             Some(_) => (self.cursor(), [0.0, 0.0, 1.0]),
             None => {
-                let forward = normalize(sub(self.center, self.eye));
-                let right = normalize(cross(forward, self.up));
+                let [eye, center, up] = self.lookout();
+                let forward = normalize(sub(center, eye));
+                let right = normalize(cross(forward, up));
                 let up = cross(right, forward);
                 let reach = (self.fov().to_radians() * 0.5).tan();
                 let [x, y] = [(self.input.pointer[0] * 2.0 - 1.0) * reach * self.screen[0] / self.screen[1], (1.0 - self.input.pointer[1] * 2.0) * reach];
-                (self.eye, add(forward, add(scale(right, x), scale(up, y))))
+                (eye, add(forward, add(scale(right, x), scale(up, y))))
             }
         };
         let back = m.inverse();
@@ -988,10 +1005,30 @@ impl World {
         self.objects.iter().position(|o| o.alive && o.name == name)
     }
 
+    /// The camera layer in charge, for scenes that have one.
+    fn camera(&self) -> Option<&Object> {
+        self.order.iter().map(|&i| &self.objects[i]).find(|o| o.kind == Kind::Camera && o.shown)
+    }
+
+    /// Eye, the point it looks at, and what is up, for scenes with depth.
+    pub fn lookout(&self) -> [V3; 3] {
+        self.camera().map_or([self.eye, self.center, self.up], |c| {
+            let at = c.world.translation();
+            [at, sub(at, normalize(c.world.row(2))), normalize(c.world.row(1))]
+        })
+    }
+
+    /// The point in the middle of the picture, for flat scenes.
+    pub fn focus(&self) -> [f32; 2] {
+        let (m, c) = (self.middle(), self.camera().map_or([0.0; 3], |c| c.world.translation()));
+        if self.ortho.is_some() { [m[0] + c[0], m[1] + c[1]] } else { m }
+    }
+
     /// How much of the scene is visible, in scene units.
     pub fn view_size(&self) -> [f32; 2] {
         let [w, h] = self.ortho.unwrap_or(self.screen);
-        let fit = (self.screen[0] / w).max(self.screen[1] / h) * self.general.num("zoom", 1.0).max(0.01);
+        let zoom = self.general.num("zoom", 1.0) * self.camera().map_or(1.0, |c| c.props.num("zoom", 1.0));
+        let fit = (self.screen[0] / w).max(self.screen[1] / h) * zoom.max(0.01);
         [self.screen[0] / fit, self.screen[1] / fit]
     }
 
@@ -1001,7 +1038,8 @@ impl World {
     }
 
     pub fn fov(&self) -> f32 {
-        self.general.num("fov", 50.0)
+        let own = self.general.num("fov", 50.0);
+        self.camera().map_or(own, |c| c.props.num("fov", own))
     }
 
     /// Time of day as 0..1.
@@ -1025,7 +1063,7 @@ impl World {
 
     /// Scene position under the pointer.
     pub fn cursor(&self) -> V3 {
-        let (v, m) = (self.view_size(), self.middle());
+        let (v, m) = (self.view_size(), self.focus());
         [m[0] + (self.input.pointer[0] - 0.5) * v[0], m[1] + (0.5 - self.input.pointer[1]) * v[1], 0.0]
     }
 

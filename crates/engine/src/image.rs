@@ -6,7 +6,6 @@ use crate::render::{CLAMPED, Input, Now, Renderer, Stage, corners, textures};
 use crate::shader::{Combos, Element};
 use crate::world::{Effect, EffectPass, Kind, Object, World};
 use formats::json::{self, Value};
-use formats::mdl::Mdl;
 use formats::Result;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -107,15 +106,15 @@ struct Written {
 }
 
 impl Mesh {
-    pub fn new(r: &Renderer, mdl: &Mdl, uv: [f32; 2]) -> Result<Self> {
+    pub fn new(r: &Renderer, meshes: &[formats::mdl::Mesh], uv: [f32; 2]) -> Result<Self> {
         let (mut v, mut idx) = (Vec::new(), Vec::new());
-        for m in &mdl.meshes {
+        for m in meshes {
             let first = v.len() as u32;
             v.extend_from_slice(&m.vertices);
             idx.extend(m.indices.iter().map(|i| i + first));
         }
         if v.is_empty() || idx.is_empty() {
-            return Err("puppet has no mesh".into());
+            return Err("model has no mesh".into());
         }
         let padded = if uv == [1.0; 2] {
             None
@@ -131,7 +130,7 @@ impl Mesh {
         })
     }
 
-    fn draw(&self, r: &Renderer, stage: &Stage, padded: bool) -> Result<()> {
+    pub fn draw(&self, r: &Renderer, stage: &Stage, padded: bool) -> Result<()> {
         let layout = stage.pass.program.layout(&r.gpu, "skinned", SKINNED, false)?;
         let v = self.padded.as_ref().filter(|_| padded).unwrap_or(&self.vertices);
         unsafe {
@@ -172,7 +171,7 @@ impl ImageLayer {
             world.ortho.unwrap_or(world.screen)
         } else if o.kind == Kind::Shape {
             // A square as high as the scene.
-            [world.view_size()[1]; 2]
+            [world.ortho.unwrap_or(world.screen)[1]; 2]
         } else if text.is_some() {
             [1.0; 2]
         } else {
@@ -203,7 +202,7 @@ impl ImageLayer {
             points: Vec::new(),
             shaped: Default::default(),
         };
-        let texture = l.base_texture(r, o.material.textures.first().cloned().flatten());
+        let texture = l.base_texture(r, o.materials[0].textures.first().cloned().flatten());
         let mut uv = [1.0; 2];
         if let Some(t) = &texture {
             let given = l.size[0] > 0.0 && l.size[1] > 0.0;
@@ -221,7 +220,7 @@ impl ImageLayer {
             l.sampling.point |= o.props.flag("nointerpolation", false);
             let same = t.sheet.is_none() && uv == [1.0; 2] && t.size[..2] == l.size.map(f32::round);
             let simple = l.material["shader"].as_str().is_some_and(|s| s.starts_with("genericimage"))
-                && o.material.user_textures.is_empty()
+                && o.materials[0].user_textures.is_empty()
                 && l.material["combos"].as_object().is_none_or(|c| c.keys().all(|k| k.eq_ignore_ascii_case("version")));
             l.plain = Some(t.clone()).filter(|_| same && simple);
         }
@@ -231,7 +230,7 @@ impl ImageLayer {
         l.shaped = (o.props.rev, o.props.text("alignment"), uv);
         l.reshape(r)?;
         if let Some(p) = &o.puppet {
-            l.mesh = Some(Mesh::new(r, &p.mdl, uv)?);
+            l.mesh = Some(Mesh::new(r, &p.mdl.meshes, uv)?);
         }
         for e in &o.effects {
             let chain = l.chain(r, e);
@@ -503,6 +502,7 @@ impl ImageLayer {
         (layer.model, layer.effect_mvp, layer.effect_proj, layer.color) = (model, mvp, square.then(&mvp), o.tint());
         let mut screen = Draw::new(mvp);
         (screen.model, screen.effect_mvp, screen.effect_proj, screen.color) = (model, mvp, layer.effect_proj, o.tint());
+        (layer.deep, screen.deep) = (o.props.flag("perspective", false), o.props.flag("perspective", false));
         if let Some(p) = &o.puppet {
             screen.bones = &p.skin;
         }
@@ -570,7 +570,8 @@ impl ImageLayer {
                 let steps = chain.steps.len();
                 let result = (|| -> Result<bool> {
                     for (n, step) in chain.steps.iter_mut().enumerate() {
-                        let last = last_unit && n + 1 == steps && direct;
+                        let end = last_unit && n + 1 == steps;
+                        let last = end && direct;
                         match step {
                             Step::Copy { from, to } => {
                                 let from = match from {
@@ -615,7 +616,8 @@ impl ImageLayer {
                                 r.gpu.bind_target(&target, None);
                                 unsafe { r.gpu.ctx.ClearRenderTargetView(&target.rtv, &[0.0; 4]) };
                                 stage.pass.blend = Blend::Normal;
-                                if *square {
+                                // Only the end of the chain is drawn in layer units, everything before it covers the whole buffer.
+                                if *square || !end {
                                     changed |= stage.pass.bind(&r.gpu, &now.frame, &buffered(&layer), &tex);
                                     r.draw_quad(stage, &r.ndc.buffer.clone(), 0)?;
                                 } else {
@@ -724,9 +726,9 @@ impl ImageLayer {
     fn base_stage(&mut self, r: &mut Renderer, world: &World, i: usize, variant: usize) -> Result<()> {
         let o = &world.objects[i];
         if let Some(s) = &mut self.base[variant] {
-            if s.rev != o.material.constants.rev {
-                s.rev = o.material.constants.rev;
-                copy_constants(s, &o.material);
+            if s.rev != o.materials[0].constants.rev {
+                s.rev = o.materials[0].constants.rev;
+                copy_constants(s, &o.materials[0]);
             }
             return Ok(());
         }
@@ -735,16 +737,16 @@ impl ImageLayer {
             c.insert("SKINNING".into(), 1);
             c.insert("BONECOUNT".into(), p.world.len().max(1) as i32);
         }
-        if self.base_texture(r, o.material.textures.first().cloned().flatten()).is_some_and(|t| t.sheet.is_some()) {
+        if self.base_texture(r, o.materials[0].textures.first().cloned().flatten()).is_some_and(|t| t.sheet.is_some()) {
             c.insert("SPRITESHEET".into(), 1);
         }
         let lit = |v: &Combos| ["LIGHTING", "REFLECTION"].iter().any(|k| v.get(*k).is_some_and(|v| *v != 0));
         let (own, _) = EffectPass::parse(&self.material);
-        if variant == 1 && (lit(&own.combos) || lit(&o.material.combos)) {
+        if variant == 1 && (lit(&own.combos) || lit(&o.materials[0].combos)) {
             c.insert("PRELIGHTING".into(), 1);
         }
         let first = self.text.as_ref().map(|_| Input::Previous);
-        let mut s = r.stage(&self.material, Some(&o.material), &[], first, &c, &HashMap::new())?;
+        let mut s = r.stage(&self.material, Some(&o.materials[0]), &[], first, &c, &HashMap::new())?;
         if variant == 0 {
             s.pass.blend = self.blend;
         }
@@ -835,7 +837,7 @@ fn buffered<'a>(layer: &Draw<'a>) -> Draw<'a> {
     d
 }
 
-fn copy_constants(s: &mut Stage, p: &EffectPass) {
+pub fn copy_constants(s: &mut Stage, p: &EffectPass) {
     for (k, v) in p.constants.iter() {
         s.pass.set(k, &v.floats());
     }

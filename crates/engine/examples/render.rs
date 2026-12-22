@@ -47,6 +47,11 @@ fn one(gpu: &Rc<Gpu>, dir: &Path, out: &Path, secs: f32) -> engine::Result<Strin
         scene.draw(Spectrum::default())?;
     }
     let problems = scene.problems();
+    if std::env::var("SHOW").is_ok() {
+        for o in &scene.world.borrow().objects {
+            println!("{:?} {} shown {} at {:?} scale {:?} alpha {} size {:?}", o.kind, o.name, o.shown, o.world.translation(), o.scale, o.alpha, o.size);
+        }
+    }
     let px = scene.renderer.read_frame()?;
     let name = dir.file_name().unwrap().to_string_lossy().into_owned();
     std::fs::write(out.join(format!("{name}.png")), encode_png(w, h, &px)?).map_err(|e| e.to_string())?;

@@ -478,6 +478,27 @@ fn hsv(h: f32, s: f32, v: f32) -> V3 {
     })
 }
 
+/// The reverse: hue, saturation and value of a colour.
+fn to_hsv(c: V3) -> V3 {
+    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let d = hi - lo;
+    let h = if d <= 0.0 {
+        0.0
+    } else if hi == c[0] {
+        ((c[1] - c[2]) / d).rem_euclid(6.0)
+    } else if hi == c[1] {
+        (c[2] - c[0]) / d + 2.0
+    } else {
+        (c[0] - c[1]) / d + 4.0
+    };
+    [h / 6.0, if hi > 0.0 { d / hi } else { 0.0 }, hi]
+}
+
+/// The colour set on a layer. It moves all picked colours by the way from the last pair's average to it.
+fn given_color(n: &Props) -> Option<V3> {
+    n.get("colorn").and_then(Val::v3).or_else(|| Some(scale(n.get("color")?.v3()?, 1.0 / 255.0)))
+}
+
 /// Turns `v` around a unit axis.
 fn turn(v: V3, axis: V3, angle: f32) -> V3 {
     let (s, c) = angle.sin_cos();
@@ -919,20 +940,29 @@ impl System {
             index: self.counter.wrapping_sub(1),
             trail: Vec::new(),
         };
-        let given = env.instance.and_then(|n| n.get("colorn")).and_then(Val::v3);
+        let given = env.instance.and_then(given_color);
+        let shift = given.and_then(|g| {
+            let last = self.init.iter().rev().find_map(|i| if let Init::Color(r) = i { Some(r) } else { None })?;
+            Some(sub(to_hsv(g), to_hsv(scale(add(last.min, last.max), 0.5 / 255.0))))
+        });
+        let moved = |c: V3| {
+            let c = scale(c, 1.0 / 255.0);
+            let Some(by) = shift else { return c };
+            let to = add(to_hsv(c), by);
+            hsv(to[0].rem_euclid(1.0), to[1].clamp(0.0, 1.0), to[2].clamp(0.0, 1.0))
+        };
         for i in &self.init {
             match i {
-                // The layer's own colour replaces a picked one, and tints it again when drawn.
-                Init::Color(_) | Init::Hsv { .. } | Init::Colors(_) if given.is_some() => p.color = given.unwrap(),
+                Init::Hsv { .. } | Init::Colors(_) if given.is_some() => p.color = mul(p.color, given.unwrap()),
                 Init::Life(r) => p.life = r.one(rng),
                 Init::Size(r) => p.size = r.one(rng),
                 Init::Alpha(r) => p.alpha = r.one(rng),
                 Init::Color(r) => {
-                    let t = rng.unit();
-                    p.color = scale(r.at([t; 3]), 1.0 / 255.0);
+                    let (t, a, b) = (rng.unit().powf(r.exponent), moved(r.min), moved(r.max));
+                    p.color = mul(p.color, add(a, scale(sub(b, a), t)));
                 }
-                Init::Hsv { hue, sat, val } => p.color = hsv(rng.range(hue[0], hue[1]), rng.range(sat[0], sat[1]), rng.range(val[0], val[1])),
-                Init::Colors(c) => p.color = c[rng.next() as usize % c.len()],
+                Init::Hsv { hue, sat, val } => p.color = mul(p.color, hsv(rng.range(hue[0], hue[1]), rng.range(sat[0], sat[1]), rng.range(val[0], val[1]))),
+                Init::Colors(c) => p.color = mul(p.color, c[rng.next() as usize % c.len()]),
                 Init::Velocity(r) => p.vel = add(p.vel, r.each(rng)),
                 Init::Rotation(r) => p.rot = add(p.rot, r.each(rng)),
                 Init::Spin(r) => p.spin = add(p.spin, r.each(rng)),
@@ -1277,7 +1307,7 @@ impl Particles {
         }
         self.root.advance(&env, &mut self.rng, None);
         p.active.set(self.count() > 0 || p.playing && !self.root.finished());
-        let tint = if on { n.v3("colorn", n.get("color").and_then(Val::v3).map_or([1.0; 3], |c| scale(c, 1.0 / 255.0))) } else { [1.0; 3] };
+        let tint = if on { given_color(n).unwrap_or([1.0; 3]) } else { [1.0; 3] };
         let paint = Paint { tint, alpha: over("alpha"), size: env.size };
         if let Err(e) = self.root.draw(r, world, i, &paint, &env) {
             r.problem(format!("{}: {e}", o.name));
@@ -1334,7 +1364,8 @@ impl System {
         let mut model = if in_world { M4::IDENTITY } else { self.frame.then(&o.world) };
         let shifted = add(model.translation(), world.parallax_offset(o));
         model.0[12..15].copy_from_slice(&shifted);
-        let view = if self.flags & PERSPECTIVE != 0 || o.props.flag("perspective", false) { &now.view.perspective } else { &now.view.flat };
+        let deep = self.flags & PERSPECTIVE != 0 || o.props.flag("perspective", false);
+        let view = if deep { &now.view.perspective } else { &now.view.flat };
         let mvp = model.then(view);
         let back = model.inverse();
         // Sprites face the screen whatever way the layer is turned.
@@ -1345,6 +1376,7 @@ impl System {
         let color = |p: &Particle| { let c = mul(p.now.0, paint.tint); [c[0], c[1], c[2], p.now.1 * paint.alpha] };
         for look in &mut self.looks {
             let mut d = Draw::new(mvp);
+            d.deep = deep;
             d.model = model;
             d.vars[0] = look.vars[0];
             d.vars[1] = look.vars[1];
@@ -1506,13 +1538,40 @@ mod tests {
     }
 
     fn run(s: &mut System, secs: f32) {
+        run_as(s, secs, None);
+    }
+
+    fn run_as(s: &mut System, secs: f32, instance: Option<&Props>) {
         let spectrum = Spectrum::default();
         let mut rng = Rng::new(7);
         let steps = (secs * 60.0) as usize;
         for i in 0..steps {
-            let env = Env { dt: 1.0 / 60.0, time: i as f32 / 60.0, spectrum: &spectrum, pointer: [0.0; 3], model: M4::IDENTITY, model_inverse: M4::IDENTITY, size: 1.0, speed: 1.0, life: 1.0, rate: 1.0, count: 1.0, instance: None, bounds: [1920.0, 1080.0], emit: true, extra: 0 };
+            let env = Env { dt: 1.0 / 60.0, time: i as f32 / 60.0, spectrum: &spectrum, pointer: [0.0; 3], model: M4::IDENTITY, model_inverse: M4::IDENTITY, size: 1.0, speed: 1.0, life: 1.0, rate: 1.0, count: 1.0, instance, bounds: [1920.0, 1080.0], emit: true, extra: 0 };
             s.advance(&env, &mut rng, None);
         }
+    }
+
+    /// Values are what the original shows for the same input.
+    #[test]
+    fn a_layer_colour_moves_all_picked_colours() {
+        let shown = |picked: &[&str], given: Option<V3>| {
+            let init: Vec<String> = picked.iter().map(|c| format!(r#"{{"name":"colorrandom","min":"{c}","max":"{c}"}}"#)).collect();
+            let mut s = system(&format!(r#"{{"maxcount":1,"emitter":[{{"name":"sphererandom","distancemax":0,"rate":60}}],"initializer":[{}]}}"#, init.join(",")));
+            let mut n = Props::default();
+            if let Some(c) = given {
+                n.set("colorn", Val::Vec([c[0], c[1], c[2], 0.0], 3));
+            }
+            run_as(&mut s, 0.2, Some(&n));
+            let tint = given_color(&n).unwrap_or([1.0; 3]);
+            mul(s.groups[0].particles[0].color, tint).map(|c| (c * 255.0) as i32)
+        };
+        let close = |a: [i32; 3], b: [i32; 3]| assert!((0..3).all(|i| (a[i] - b[i]).abs() <= 1), "{a:?} should be {b:?}");
+        let (warm, cool) = ("255 128 0", "128 255 255");
+        close(shown(&[warm, cool], None), [128, 128, 0]);
+        close(shown(&[warm, cool], Some([1.0, 0.5, 0.25])), [0, 10, 16]);
+        close(shown(&[warm], Some([1.0, 0.5, 0.25])), [255, 64, 16]);
+        close(shown(&["0 0 255", cool], Some([1.0; 3])), [255, 255, 127]);
+        close(shown(&[warm, "64 64 64"], Some([1.0; 3])), [255, 128, 0]);
     }
 
     const DROP: &str = r#"{"maxcount":50,"emitter":[{"name":"sphererandom","distancemax":0,"rate":10}],"initializer":[{"name":"lifetimerandom","min":2,"max":2},{"name":"velocityrandom","min":"100 0 0","max":"100 0 0"}],"operator":[{"name":"movement","gravity":"0 -10 0"},{"name":"alphafade","fadeintime":0.1,"fadeouttime":0.9}]}"#;

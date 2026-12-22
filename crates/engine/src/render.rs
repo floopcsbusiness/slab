@@ -120,6 +120,8 @@ pub struct Now {
 /// The matrices a layer is drawn with.
 #[derive(Clone, Copy)]
 pub struct View {
+    /// From the camera with depth to a flat scene.
+    distance: f32,
     pub flat: M4,
     pub perspective: M4,
 }
@@ -140,7 +142,7 @@ impl Renderer {
             problems: Vec::new(),
             changed: true,
             frame_no: 0,
-            now: Rc::new(Now { frame: Frame::default(), view: View { flat: M4::IDENTITY, perspective: M4::IDENTITY } }),
+            now: Rc::new(Now { frame: Frame::default(), view: View { distance: 0.0, flat: M4::IDENTITY, perspective: M4::IDENTITY } }),
             frame_of_sheet: None,
             versions: 0,
             layers: Vec::new(),
@@ -247,8 +249,8 @@ impl Renderer {
         combos.extend(over.into_iter().flat_map(|o| o.combos.iter().map(|(k, v)| (k.clone(), *v))));
         let format = |s: usize| {
             slots[s].as_ref().map(|i| match i {
-                Input::File(t) | Input::User(_, Some(t)) => t.format,
-                _ => Format::Rgba8,
+                Input::File(t) | Input::User(_, Some(t)) => (t.format, t.channels),
+                _ => (Format::Rgba8, 0),
             })
         };
         let combos = source.combos(&combos, &format, engine);
@@ -355,7 +357,7 @@ impl Renderer {
 
     pub fn view(&self, world: &World) -> View {
         let size = world.view_size();
-        let m = world.middle();
+        let m = world.focus();
         let shake = world.shake();
         let at = [m[0] + shake[0], m[1] + shake[1]];
         let aspect = world.screen[0] / world.screen[1];
@@ -365,6 +367,7 @@ impl Renderer {
                 let fov = world.general.num("perspectiveoverridefov", 50.0).clamp(1.0, 170.0).to_radians();
                 let distance = size[1] * 0.5 / (fov * 0.5).tan();
                 View {
+                    distance,
                     flat: centre.then(&M4::ortho(size[0], size[1], -DEPTH, DEPTH)),
                     perspective: M4::translate([-at[0], -at[1], -distance]).then(&M4::perspective(fov, aspect, distance * 0.01, distance + DEPTH)),
                 }
@@ -373,8 +376,9 @@ impl Renderer {
                 let g = &world.general;
                 let (near, far) = (g.num("nearz", 0.01).max(1e-4), g.num("farz", 10000.0));
                 let fov = world.fov().clamp(1.0, 170.0).to_radians();
-                let p = M4::look_at(world.eye, world.center, world.up).then(&M4::perspective(fov, aspect, near, far.max(near + 1.0)));
-                View { flat: p, perspective: p }
+                let [eye, center, up] = world.lookout();
+                let p = M4::look_at(eye, center, up).then(&M4::perspective(fov, aspect, near, far.max(near + 1.0)));
+                View { distance: 0.0, flat: p, perspective: p }
             }
         }
     }
@@ -430,12 +434,13 @@ impl Renderer {
     fn frame(&self, world: &World, view: &View, spectrum: Spectrum) -> Frame {
         let input = &world.input;
         let [w, h] = [self.screen.main.w as f32, self.screen.main.h as f32];
-        let m = world.middle();
-        let (eye, forward) = match world.ortho {
-            Some(_) => ([m[0], m[1], 1000.0], [0.0, 0.0, -1.0]),
-            None => (world.eye, crate::math::normalize(crate::math::sub(world.center, world.eye))),
+        let m = world.focus();
+        let [eye, center, up] = world.lookout();
+        let (eyes, forward) = match world.ortho {
+            Some(_) => ([1000.0, view.distance].map(|z| [m[0], m[1], z]), [0.0, 0.0, -1.0]),
+            None => ([eye; 2], crate::math::normalize(crate::math::sub(center, eye))),
         };
-        let right = crate::math::normalize(crate::math::cross(forward, world.up));
+        let right = crate::math::normalize(crate::math::cross(forward, up));
         let (right, up): (V3, V3) = if world.ortho.is_some() { ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) } else { (right, crate::math::cross(right, forward)) };
         Frame {
             time: world.time as f32,
@@ -446,11 +451,10 @@ impl Renderer {
             pointer_state: [0.0, 0.0, input.down as u8 as f32, 0.0],
             parallax: world.parallax,
             screen: [w, h, w / h],
-            eye,
+            cameras: [(view.flat, eyes[0]), (view.perspective, eyes[1])],
             right,
             up,
             forward,
-            view_proj: view.flat,
             ambient: world.general.v3("ambientcolor", [0.3; 3]),
             skylight: world.general.v3("skylightcolor", [0.3; 3]),
             spectrum,

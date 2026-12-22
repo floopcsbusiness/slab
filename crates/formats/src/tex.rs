@@ -59,6 +59,8 @@ pub const FLAG_CLAMP: u32 = 2;
 pub const FLAG_ANIMATED: u32 = 4;
 pub const FLAG_CLAMP_BORDER: u32 = 8;
 const FLAG_VIDEO: u32 = 32;
+/// Four bits that say which colour channels of a combined map are in use.
+pub const CHANNELS_SHIFT: u32 = 20;
 
 pub struct Mip<'a> {
     pub width: u32,

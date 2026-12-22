@@ -100,7 +100,7 @@ fn slot(k: i32, o: i32, e: i32, p: i32, name: &str) -> Slot {
         0 => Slot::General(name.into()),
         2 => Slot::EffectVisible(o, e),
         3 => Slot::Constant(o, e, p, name.to_lowercase().into()),
-        4 => Slot::Material(o, name.to_lowercase().into()),
+        4 => Slot::Material(o, e, name.to_lowercase().into()),
         5 => Slot::Instance(o, name.into()),
         6 => Slot::Animation(o, e, name.into()),
         _ => Slot::Object(o, name.into()),
@@ -115,7 +115,7 @@ fn place(s: &Slot) -> (i32, i32, i32, i32) {
         Slot::Object(o, _) => (1, n(o), 0, 0),
         Slot::EffectVisible(o, e) => (2, n(o), n(e), 0),
         Slot::Constant(o, e, p, _) => (3, n(o), n(e), n(p)),
-        Slot::Material(o, _) => (4, n(o), 0, 0),
+        Slot::Material(o, part, _) => (4, n(o), n(part), 0),
         Slot::Instance(o, _) => (5, n(o), 0, 0),
         Slot::Animation(o, l, _) => (6, n(o), n(l), 0),
     }
@@ -312,15 +312,28 @@ fn to_matrix(v: &[f64]) -> Option<M4> {
     m.iter().all(|n| n.is_finite()).then_some(M4(m))
 }
 
+/// Finds a file named by a script. Files of a Workshop item live in a folder of their own inside each main folder.
+fn locate(world: &World, name: &str, item: &str) -> String {
+    let own = name.split_once('/').filter(|_| !item.is_empty()).map(|(folder, rest)| format!("{folder}/workshop/{item}/{rest}"));
+    own.filter(|n| world.files.read(n).is_some()).unwrap_or_else(|| name.into())
+}
+
 /// The description of a layer to create, from a full configuration or just a file name.
-fn describe(world: &World, c: &str) -> Value {
+fn describe(world: &World, c: &str, item: &str) -> Value {
     if c.trim_start().starts_with('{') {
-        return json::parse(c.as_bytes()).unwrap_or(Value::Null);
+        let mut v = json::parse(c.as_bytes()).unwrap_or(Value::Null);
+        for k in ["image", "particle", "model"] {
+            if let Some(f) = v[k].as_str() {
+                v[k] = locate(world, f, item).into();
+            }
+        }
+        return v;
     }
+    let c = locate(world, c, item);
     let kind = match c.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref() {
         Some("mdl") => "model",
         Some("mp3" | "ogg" | "wav" | "flac") => return serde_json::json!({ "sound": [c] }),
-        _ if world.files.json(c).is_ok_and(|j| j["emitter"].is_array() || j["renderer"].is_array()) => "particle",
+        _ if world.files.json(&c).is_ok_and(|j| j["emitter"].is_array() || j["renderer"].is_array()) => "particle",
         _ => "image",
     };
     serde_json::json!({ kind: c })
@@ -555,7 +568,7 @@ fn host<'js>(ctx: &Ctx<'js>, world: &Rc<RefCell<World>>) -> Js<Object<'js>> {
         };
         constants: Vec<String> = |w, k: i32, o: i32, e: i32, p: i32| {
             let Some(l) = w.objects.get(o as usize) else { return Vec::new() };
-            let set = if k == 4 { Some(&l.material.constants) } else { l.effects.get(e as usize).and_then(|e| e.passes.get(p as usize)).map(|p| &p.constants) };
+            let set = if k == 4 { l.materials.get(e as usize).map(|m| &m.constants) } else { l.effects.get(e as usize).and_then(|e| e.passes.get(p as usize)).map(|p| &p.constants) };
             let mut names: Vec<String> = set.into_iter().flat_map(|s| s.iter().map(|(n, _)| n.to_string())).collect();
             if k == 3 {
                 names.extend(w.defaults(o as usize, e as usize, p as usize).keys().cloned());
@@ -580,15 +593,16 @@ fn host<'js>(ctx: &Ctx<'js>, world: &Rc<RefCell<World>>) -> Js<Object<'js>> {
         layers: Vec<i32> = |w| w.order.iter().map(|o| *o as i32).collect();
         byName = |w, name: String| w.order.iter().find(|&&o| w.objects[o].name == name).map_or(-1, |o| *o as i32);
         byId = |w, id: String| w.order.iter().find(|&&o| w.objects[o].id.to_string() == id).map_or(-1, |o| *o as i32);
-        create: i32 = |w, c: String, at: i32| {
-            let v = describe(w, &c);
+        asset = |w, file: String, item: String| locate(w, &file, &item);
+        create: i32 = |w, c: String, at: i32, item: String| {
+            let v = describe(w, &c, &item);
             w.create(v, usize::try_from(at).ok()) as i32
         };
         duplicate = |w, o: i32| duplicate(w, o as usize, None).map_or(-1, |o| o as i32);
         destroy: Vec<i32> = |w, o: i32| w.destroy(o as usize).into_iter().map(|o| o as i32).collect();
         move = |w, o: i32, at: i32| w.reorder(o as usize, at.max(0) as usize);
         config = |w, o: i32| w.objects.get(o as usize).map_or("null".into(), |o| o.json.to_string());
-        camera: Vec<f32> = |w| [w.eye, w.center, w.up].concat();
+        camera: Vec<f32> = |w| w.lookout().concat();
         setCamera = |w, v: Vec<f64>| {
             let at = |i: usize| [0, 1, 2].map(|c| v.get(i * 3 + c).copied().unwrap_or(0.0) as f32);
             (w.eye, w.center, w.up) = (at(0), at(1), at(2));
@@ -638,4 +652,107 @@ fn attachment(world: &World, o: usize, name: &str) -> M4 {
     let p = world.objects.get(o).and_then(|o| o.puppet.as_ref());
     let by_number = |p: &crate::puppet::Puppet| name.parse::<usize>().ok().and_then(|n| p.mdl.attachments.get(n)).map(|a| a.name.clone());
     p.and_then(|p| p.attachment(name).or_else(|| p.attachment(&by_number(p)?))).map_or(m, |a| a.then(&m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::Input;
+    use std::path::Path;
+
+    /// Everything here was seen in the original first.
+    #[test]
+    fn scripts_behave_like_the_original() {
+        let assets = Path::new("C:/Program Files (x86)/Steam/steamapps/common/wallpaper_engine/assets");
+        if !assets.join("scripts").is_dir() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("slab-script-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("models/workshop/77")).unwrap();
+        std::fs::write(dir.join("models/workshop/77/bar.json"), r#"{"width":40,"height":20}"#).unwrap();
+        let main = r#"'use strict';
+            import * as WEMath from 'WEMath';
+            export let __workshopId = '77';
+            export var scriptProperties = createScriptProperties().addSlider({name:'speed',value:1}).addColor({name:'tint',value:new Vec3(1,1,1)}).finish();
+            const early = thisLayer;
+            const log = shared.log = [];
+            const say = (...a) => log.push(a.map(v => typeof v === 'object' && v ? JSON.stringify(v) : String(v)).join(' '));
+            export function init(v) {
+                const box = thisScene.getLayer('box');
+                say('init', v, early, scriptProperties.speed, scriptProperties.tint.x, WEMath.smoothStep(0, 1, 0.5));
+                say(thisObject === thisLayer, thisScene.getLayer('box') === box, thisScene.getLayer('nope'), thisScene.getLayerIndex('nope'));
+                box.alpha = '0.1'; say(box.alpha); box.alpha = 0.25; say(box.alpha);
+                box.scale = 2; say(box.scale); box.origin = new Vec2(1, 2); say(box.origin);
+                box.visible = 1; box.visible = false; say(box.visible); box.visible = true;
+                box.angles = new Vec3(0, 0, 90); say(Math.round(box.getTransformMatrix().m[1]), box.origin.copy() !== box.origin);
+                const bar = thisScene.createLayer('models/bar.json');
+                say(thisScene.getLayerIndex(bar), bar.size, bar.parallaxDepth, bar.name === '');
+                say(thisScene.sortLayer(bar, 0), thisScene.getLayer(0) === bar, thisScene.getLayerCount(), thisScene.destroyLayer(bar), thisScene.getLayerCount());
+                const a = box.getAnimation('fade');
+                say(a.name, a.fps, a.frameCount, a.duration, a.isPlaying(), thisObject.getAnimation(), box.getAnimation('color') === a);
+                say(localStorage.get('x')); localStorage.set('x', new Vec3(1, 2, 3)); say(localStorage.get('x'));
+                engine.setTimeout(() => say('timer'), 50);
+                engine.animate(box, 'alpha', 1, { duration: 100, easing: 'easeOut' }).then(() => say('there', box.alpha));
+            }
+            export function applyUserProperties(p) { say('user', p.on, p.col, p.speed); }
+            export function applyGeneralSettings() { say('settings'); }
+            export function mediaStatusChanged(e) { say('media', e.enabled); }
+            let n = 0;
+            export function update(v) { if (n++ < 1) say('update', v, engine.runtime > 0); return 7; }"#;
+        let bad = "export function init() { shared.log.push('bad init'); } export function update() { shared.count = (shared.count || 0) + 1; shared.log.push('bad'); throw new Error('no'); }";
+        let clicks = "let o=''; const f = n => e => { o += n + (n === 'D' ? Math.round(e.localPosition.x) + ',' + Math.round(e.localPosition.y) : '') };
+            export const cursorEnter = f('E'), cursorMove = f('M'), cursorDown = f('D'), cursorUp = f('U'), cursorClick = f('C'), cursorLeave = f('L');
+            export function update() { shared.clicks = o; }";
+        let scene = serde_json::json!({ "general": { "orthogonalprojection": { "width": 200, "height": 100 } }, "objects": [
+            { "id": 1, "name": "main", "origin": { "value": "5 6 7", "script": main, "scriptproperties": { "speed": { "user": "speed", "value": 3 }, "tint": "0.5 0 0" } }, "size": "10 10", "image": "a.json" },
+            { "id": 2, "name": "box", "image": "a.json", "size": "20 10", "origin": "150 50 0", "alpha": 1, "visible": { "value": true, "script": bad },
+              "color": { "value": "1 1 1", "animation": { "c0": [{ "frame": 0, "value": 0 }], "options": { "fps": 10, "length": 20, "mode": "loop", "name": "fade" } } } },
+            { "id": 3, "name": "button", "image": "a.json", "size": "20 10", "origin": "150 50 0", "scale": "2 2 2", "angles": { "value": "0 0 0", "script": clicks } },
+        ] });
+        std::fs::write(dir.join("scene.json"), scene.to_string()).unwrap();
+        let files = Rc::new(Source::open(&dir, &[assets.to_owned()]).unwrap());
+        let user = [("speed".to_owned(), Val::Num(4.0))].into();
+        let world = Rc::new(RefCell::new(World::load(files, "scene.json", user).unwrap()));
+        world.borrow_mut().screen = [200.0, 100.0];
+        let list = serde_json::json!({ "on": { "type": "bool", "value": true }, "col": { "type": "color", "value": "1 0 0" }, "speed": { "type": "slider", "value": 4 } });
+        let mut s = Scripts::new(&world, list, true).unwrap().unwrap();
+        let mut frame = |pointer, down| {
+            world.borrow_mut().advance(0.03, Input { pointer, down, covered: false });
+            s.frame(None);
+            world.borrow_mut().settle();
+        };
+        for (x, down) in [(0.1, false), (0.75, false), (0.8, false), (0.8, true), (0.8, false), (0.1, false)] {
+            frame([x, 0.5], down);
+        }
+        let read = |s: &Scripts, what: &str| s.context.with(|c| c.eval::<String, _>(what).unwrap());
+        let log = read(&s, "shared.log.join('\\n')");
+        let expected = r#"init {"x":5,"y":6,"z":7} null 4 0.5 0.5
+true true null -1
+1
+0.25
+{"x":2,"y":2,"z":2}
+{"x":150,"y":50,"z":0}
+false
+2 true
+3 {"x":40,"y":20} {"x":1,"y":1} true
+true true 4 true 3
+fade 10 20 2 true null true
+undefined
+{"x":1,"y":2,"z":3}
+bad init
+user true {"x":1,"y":0,"z":0} 4
+settings
+media true
+update {"x":5,"y":6,"z":7} true
+bad
+timer
+there 1"#;
+        assert_eq!(log, expected, "{:?}", world.borrow().problems);
+        assert_eq!(world.borrow().objects[0].origin, [7.0; 3], "a number fills a vector");
+        assert_eq!(read(&s, "shared.clicks"), "EMMD15,5UCL");
+        assert_eq!(read(&s, "String(shared.count)"), "1", "failing scripts stop");
+        s.set_user(json::parse(br#"{"speed":9}"#).unwrap().as_object().unwrap());
+        assert!(read(&s, "shared.log.at(-1)").ends_with(" 9"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

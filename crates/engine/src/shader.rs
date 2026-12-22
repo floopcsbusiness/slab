@@ -40,6 +40,8 @@ pub struct UniformInfo {
 pub struct TextureInfo {
     pub default: Option<String>,
     combo: Option<String>,
+    /// Switched on by what the texture's channels hold.
+    channels: Vec<String>,
     require: Vec<(String, i32)>,
     require_any: bool,
 }
@@ -139,6 +141,9 @@ impl Source2 {
             let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
             t.default = t.default.take().or(text("default"));
             t.combo = t.combo.take().or(text("combo").map(|c| c.to_uppercase()));
+            if let Some(c) = v["components"].as_array() {
+                t.channels = c.iter().map(|c| c["combo"].as_str().unwrap_or("").to_uppercase()).collect();
+            }
             if let Some(r) = v["require"].as_object() {
                 t.require = r.iter().map(|(k, v)| (k.to_uppercase(), json::num(v).unwrap_or(0.0) as i32)).collect();
                 t.require_any = json::boolean(&v["requireany"]).unwrap_or(false);
@@ -149,17 +154,20 @@ impl Source2 {
         }
     }
 
-    /// The final `#define` set. `textures` says which slots the material fills, and with what format.
-    pub fn combos(&self, material: &Combos, textures: &dyn Fn(usize) -> Option<Format>, engine: &Combos) -> Combos {
+    /// The final `#define` set. `textures` says which slots the material fills, and with what format and channels.
+    pub fn combos(&self, material: &Combos, textures: &dyn Fn(usize) -> Option<(Format, u8)>, engine: &Combos) -> Combos {
         let mut out: Combos = self.combos.iter().map(|c| (c.name.clone(), c.default)).collect();
         out.extend(material.iter().map(|(k, v)| (k.to_uppercase(), *v)));
         out.extend(engine.iter().map(|(k, v)| (k.clone(), *v)));
         for (&slot, t) in &self.textures {
-            let Some(format) = textures(slot) else { continue };
+            let Some((format, channels)) = textures(slot) else { continue };
             out.insert(format!("TEX{slot}FORMAT"), format_id(format));
             let met = |(k, v): &(String, i32)| out.get(k).copied().unwrap_or(0) == *v;
             let ok = t.require.is_empty() || if t.require_any { t.require.iter().any(met) } else { t.require.iter().all(met) };
             if let (Some(c), true) = (&t.combo, ok) {
+                out.insert(c.clone(), 1);
+            }
+            for (_, c) in t.channels.iter().enumerate().filter(|(i, c)| channels >> i & 1 == 1 && !c.is_empty()) {
                 out.insert(c.clone(), 1);
             }
         }

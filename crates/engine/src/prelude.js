@@ -192,7 +192,8 @@ class Layer extends Thing {
 props(Layer, 'visible origin angles scale parallaxDepth name solid disablepropagation sortorder pathfollow pathprogress pathalign');
 
 const effectAt = (o, e) => e < 0 ? null : once(`effect ${o} ${e}`, () => new Effect(2, o, e, 0));
-const materialAt = (o, e, p) => once(`material ${o} ${e} ${p}`, () => material(new Thing(e < 0 ? 4 : 3, o, e, p)));
+const materialAt = (o, e, p) => once(`material ${o} ${e} ${p}`, () => material(new Thing(3, o, e, p)));
+const partAt = (o, part) => once(`part ${o} ${part}`, () => material(new Thing(4, o, part, 0)));
 // Materials have whatever properties their shader has.
 const material = thing => new Proxy(thing, {
 	get(t, k) { return typeof k !== 'string' || k in t ? Reflect.get(t, k) : wrap(host.get(...t._, k, ANY)); },
@@ -325,6 +326,8 @@ const layerAt = i => {
 const find = l => l == null ? -1 : l instanceof Layer ? l._[1] : typeof l === 'number' ? host.layers()[l] ?? -1 : host.byName(String(l));
 
 class Asset { constructor(file) { this.file = file; } }
+// Scripts that came from the Workshop name the item their files belong to.
+const origin = () => String(now?.module.__workshopId ?? '');
 class Scene extends Thing {
 	getLayer(l) { return layerAt(find(l)); }
 	getLayerByID(id) { return layerAt(host.byId(String(id))); }
@@ -335,7 +338,7 @@ class Scene extends Thing {
 		if (c instanceof Asset) c = c.file;
 		if (c === undefined) c = { image: 'models/util/solidlayer.json', size: '1 1' };
 		if (at === 'before' || at === 'after') at = now && now.layer ? this.getLayerIndex(now.layer) + (at === 'after') : undefined;
-		return layerAt(host.create(typeof c === 'string' ? c : _Internal.stringifyConfig(c), typeof at === 'number' ? at : -1));
+		return layerAt(host.create(typeof c === 'string' ? c : _Internal.stringifyConfig(c), typeof at === 'number' ? at : -1, origin()));
 	}
 	duplicateLayer(l) { return layerAt(host.duplicate(find(l))); }
 	destroyLayer(l) {
@@ -428,7 +431,7 @@ const engine = globalThis.engine = {
 		host.listen();
 		return audio[n] ??= { left: new Float32Array(n), right: new Float32Array(n), average: new Float32Array(n) };
 	},
-	registerAsset: file => new Asset(String(file)),
+	registerAsset: file => new Asset(host.asset(String(file), origin())),
 	setTimeout: (f, ms = 0) => timer(f, Number(ms) || 0, 0),
 	setInterval: (f, ms) => typeof ms === 'number' && ms > 0 ? timer(f, ms, ms / 1000) : null,
 	animate(target, key, ...rest) {
@@ -518,7 +521,7 @@ const mouse = () => {
 };
 
 // ---- What the host calls ----
-const things = { 0: () => scene, 1: o => layerAt(o), 2: (o, e) => effectAt(o, e), 3: materialAt, 4: o => materialAt(o, -1, 0), 5: o => layerAt(o).instance, 6: (o, e) => layerAt(o).getAnimationLayer(e) };
+const things = { 0: () => scene, 1: o => layerAt(o), 2: (o, e) => effectAt(o, e), 3: materialAt, 4: partAt, 5: o => layerAt(o).instance, 6: (o, e) => layerAt(o).getAnimationLayer(e) };
 let count = 0, known = '{}', general = '{}';
 return {
 	// Adds a script to the property it belongs to.

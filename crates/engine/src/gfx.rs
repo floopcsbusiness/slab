@@ -53,6 +53,8 @@ pub struct Texture {
     pub size: [f32; 4],
     pub sampling: Sampling,
     pub format: Format,
+    /// One bit for each channel that a combined map uses.
+    pub channels: u8,
     pub mips: u32,
     /// Sprite sheet animation, if any.
     pub sheet: Option<Sheet>,
@@ -510,6 +512,7 @@ impl Gpu {
                 top: false,
             },
             format: t.format,
+            channels: (t.flags >> tex::CHANNELS_SHIFT & 15) as u8,
             mips,
             bytes: 0,
             sheet: (!t.frames.is_empty()).then(|| Sheet { pages, frames: t.frames.clone(), frame_size: t.frame_size, duration }),
@@ -526,6 +529,7 @@ impl Gpu {
             size: [w32, h32, w32, h32],
             sampling: Sampling { clamp: true, ..Default::default() },
             format: Format::Rgba8,
+            channels: 0,
             mips: 32 - w.max(h).leading_zeros(),
             sheet: None,
             bytes: 0,
@@ -534,7 +538,7 @@ impl Gpu {
 
     pub fn solid(&self, rgba: [u8; 4]) -> Result<Texture> {
         let srv = self.texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, &[(&rgba, 4)])?;
-        Ok(Texture { srv, size: [1.0; 4], sampling: Sampling::default(), format: Format::Rgba8, mips: 1, sheet: None, bytes: 4 })
+        Ok(Texture { srv, size: [1.0; 4], sampling: Sampling::default(), format: Format::Rgba8, channels: 0, mips: 1, sheet: None, bytes: 4 })
     }
 }
 
