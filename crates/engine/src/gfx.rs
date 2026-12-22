@@ -1,8 +1,9 @@
 //! Thin Direct3D 11 layer: device, textures, render targets and cached state objects.
 use formats::Result;
+use crate::shader::SLOTS;
 use crate::video::{From, Video};
 use formats::tex::{self, Format, Tex};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use windows::Win32::Foundation::HMODULE;
@@ -39,13 +40,19 @@ pub enum Blend {
 }
 
 /// How texture lookups behave; `Rc` identity is not needed because samplers are cached by key.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Sampling {
     pub point: bool,
     pub clamp: bool,
     pub border: bool,
     /// Ignore smaller versions of the picture, which keeps shrunken layers crisp.
     pub top: bool,
+}
+
+impl Sampling {
+    fn number(self) -> usize {
+        self.point as usize | (self.clamp as usize) << 1 | (self.border as usize) << 2 | (self.top as usize) << 3
+    }
 }
 
 pub struct Texture {
@@ -97,6 +104,27 @@ pub struct Target {
     pub mips: bool,
 }
 
+const UNKNOWN: usize = usize::MAX;
+
+/// Places something can be bound to. The context keeps what is bound alive, so addresses stay unique.
+struct Slot;
+impl Slot {
+    const STATES: usize = 0;
+    const TARGET: usize = 1;
+    const DEPTH: usize = 2;
+    const LAYOUT: usize = 3;
+    const TOPOLOGY: usize = 4;
+    const VERTICES: usize = 5;
+    const VS: usize = 6;
+    const PS: usize = 7;
+    const VS_CONSTANTS: usize = 8;
+    const PS_CONSTANTS: usize = 9;
+    /// Textures of both shaders, then their samplers.
+    const TEXTURES: usize = 10;
+    const SAMPLERS: usize = Self::TEXTURES + 2 * SLOTS;
+    const END: usize = Self::SAMPLERS + 2 * SLOTS;
+}
+
 pub struct Gpu {
     pub dev: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
@@ -105,10 +133,12 @@ pub struct Gpu {
     pub keep_alpha: Cell<bool>,
     rasters: RefCell<HashMap<(bool, bool), ID3D11RasterizerState>>,
     depths: RefCell<HashMap<(bool, bool), ID3D11DepthStencilState>>,
-    samplers: RefCell<HashMap<Sampling, ID3D11SamplerState>>,
+    samplers: [OnceCell<ID3D11SamplerState>; 16],
     /// Free scratch targets and when they were last used.
     pool: RefCell<HashMap<(u32, u32, i32), Vec<(Rc<Target>, u64)>>>,
     tick: Cell<u64>,
+    /// What is bound now, so binding it again costs nothing.
+    now: [Cell<usize>; Slot::END],
     /// Bytes of textures and targets created and still alive is not tracked; this counts uploads for reports.
     pub uploaded: Cell<usize>,
 }
@@ -150,6 +180,7 @@ impl Gpu {
             samplers: Default::default(),
             pool: Default::default(),
             tick: Cell::new(0),
+            now: [const { Cell::new(UNKNOWN) }; Slot::END],
             uploaded: Cell::new(0),
         })
     }
@@ -337,7 +368,67 @@ impl Gpu {
         }
     }
 
+    fn differs(&self, slot: usize, value: usize) -> bool {
+        self.now[slot].replace(value) != value
+    }
+
+    /// Call after anything else used the context, and after presenting, which unbinds the target.
+    pub fn forget(&self) {
+        self.now.iter().for_each(|c| c.set(UNKNOWN));
+    }
+
+    pub fn bind_program(&self, vs: &ID3D11VertexShader, ps: &ID3D11PixelShader, constants: [Option<&ID3D11Buffer>; 2]) {
+        unsafe {
+            if self.differs(Slot::VS, vs.as_raw() as usize) {
+                self.ctx.VSSetShader(vs, None);
+            }
+            if self.differs(Slot::PS, ps.as_raw() as usize) {
+                self.ctx.PSSetShader(ps, None);
+            }
+            if let Some(b) = constants[0].filter(|b| self.differs(Slot::VS_CONSTANTS, b.as_raw() as usize)) {
+                self.ctx.VSSetConstantBuffers(0, Some(&[Some(b.clone())]));
+            }
+            if let Some(b) = constants[1].filter(|b| self.differs(Slot::PS_CONSTANTS, b.as_raw() as usize)) {
+                self.ctx.PSSetConstantBuffers(0, Some(&[Some(b.clone())]));
+            }
+        }
+    }
+
+    pub fn bind_texture(&self, vertex: bool, slot: usize, srv: Option<&ID3D11ShaderResourceView>, s: Sampling) {
+        let at = slot + vertex as usize * SLOTS;
+        unsafe {
+            if self.differs(Slot::TEXTURES + at, srv.map_or(0, |t| t.as_raw() as usize)) {
+                let v = [srv.cloned()];
+                if vertex { self.ctx.VSSetShaderResources(slot as u32, Some(&v)) } else { self.ctx.PSSetShaderResources(slot as u32, Some(&v)) }
+            }
+            if self.differs(Slot::SAMPLERS + at, s.number()) {
+                let v = [Some(self.sampler(s))];
+                if vertex { self.ctx.VSSetSamplers(slot as u32, Some(&v)) } else { self.ctx.PSSetSamplers(slot as u32, Some(&v)) }
+            }
+        }
+    }
+
+    /// `buffers` are the corners and what stands in for missing attributes. `Slot::VERTICES` goes by the first alone.
+    pub fn bind_shape(&self, layout: &ID3D11InputLayout, topology: D3D_PRIMITIVE_TOPOLOGY, buffers: [&ID3D11Buffer; 2], stride: u32) {
+        unsafe {
+            if self.differs(Slot::LAYOUT, layout.as_raw() as usize) {
+                self.ctx.IASetInputLayout(layout);
+            }
+            if self.differs(Slot::TOPOLOGY, topology.0 as usize) {
+                self.ctx.IASetPrimitiveTopology(topology);
+            }
+            if self.differs(Slot::VERTICES, buffers[0].as_raw() as usize) {
+                let (b, s, o) = (buffers.map(|b| Some(b.clone())), [stride, 0], [0u32, 0]);
+                self.ctx.IASetVertexBuffers(0, 2, Some(b.as_ptr()), Some(s.as_ptr()), Some(o.as_ptr()));
+            }
+        }
+    }
+
     pub fn set_states(&self, blend: Blend, cull: bool, depth: (bool, bool)) {
+        let all = (blend as usize) << 4 | (self.keep_alpha.get() as usize) << 3 | (cull as usize) << 2 | (depth.0 as usize) << 1 | depth.1 as usize;
+        if !self.differs(Slot::STATES, all) {
+            return;
+        }
         unsafe {
             self.ctx.OMSetBlendState(&self.blend(blend, !self.keep_alpha.get()), None, u32::MAX);
             self.ctx.RSSetState(&self.raster(cull, false));
@@ -427,11 +518,17 @@ impl Gpu {
             let _ = self.dev.CreateSamplerState(&d, Some(&mut o));
             o.expect("sampler state")
         };
-        self.samplers.borrow_mut().entry(s).or_insert_with(make).clone()
+        self.samplers[s.number()].get_or_init(make).clone()
     }
 
     pub fn bind_target(&self, t: &Target, depth: Option<&ID3D11DepthStencilView>) {
         self.keep_alpha.set(false);
+        let moved = self.differs(Slot::TARGET, t.rtv.as_raw() as usize);
+        if !self.differs(Slot::DEPTH, depth.map_or(0, |d| d.as_raw() as usize)) && !moved {
+            return;
+        }
+        // Direct3D takes a texture away from shaders once it is drawn to.
+        self.now[Slot::TEXTURES..Slot::SAMPLERS].iter().for_each(|c| c.set(UNKNOWN));
         unsafe {
             self.ctx.OMSetRenderTargets(Some(&[Some(t.rtv.clone())]), depth);
             self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: t.w as f32, Height: t.h as f32, MaxDepth: 1.0, ..Default::default() }]));
@@ -439,6 +536,7 @@ impl Gpu {
     }
 
     pub fn unbind_textures(&self) {
+        self.now[Slot::TEXTURES..Slot::SAMPLERS].iter().for_each(|c| c.set(UNKNOWN));
         unsafe { self.ctx.PSSetShaderResources(0, Some(&[const { None }; 9])) };
     }
 

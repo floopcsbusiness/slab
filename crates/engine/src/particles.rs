@@ -759,9 +759,10 @@ impl System {
     }
 
     fn points(&self, env: &Env, parent: Option<(&[V3; 8], usize)>) -> [V3; 8] {
+        const NAMES: [&str; 8] = ["controlpoint0", "controlpoint1", "controlpoint2", "controlpoint3", "controlpoint4", "controlpoint5", "controlpoint6", "controlpoint7"];
         let mut out: [V3; 8] = std::array::from_fn(|i| {
             let p = &self.points[i];
-            let given = env.instance.filter(|_| parent.is_none()).and_then(|n| n.get(&format!("controlpoint{i}"))).and_then(Val::v3);
+            let given = env.instance.filter(|_| parent.is_none()).and_then(|n| n.get(NAMES[i])).and_then(Val::v3);
             let offset = given.unwrap_or(p.offset);
             if p.pointer {
                 add(env.pointer, offset)
@@ -1441,14 +1442,9 @@ impl System {
             r.changed = true;
             let (elements, stride, key) = if matches!(look.shape, Shape::Sprite | Shape::Trail) { (SPRITE, size_of::<SpriteVertex>(), "sprites") } else { (ROPE, size_of::<RopeVertex>(), "ropes") };
             let layout = look.stage.pass.program.layout(&r.gpu, key, elements, true)?;
-            unsafe {
-                let c = &r.gpu.ctx;
-                c.IASetInputLayout(&layout);
-                c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-                let (b, s, o) = ([look.buffer.as_ref().map(|b| b.0.clone()), Some(r.zero.clone())], [stride as u32, 0], [0u32, 0]);
-                c.IASetVertexBuffers(0, 2, Some(b.as_ptr()), Some(s.as_ptr()), Some(o.as_ptr()));
-                c.DrawInstanced(4, count as u32, 0, 0);
-            }
+            let Some((buffer, _)) = &look.buffer else { continue };
+            r.gpu.bind_shape(&layout, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, [buffer, &r.zero], stride as u32);
+            unsafe { r.gpu.ctx.DrawInstanced(4, count as u32, 0, 0) };
         }
         Ok(())
     }

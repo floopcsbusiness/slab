@@ -300,27 +300,16 @@ impl Pass {
     /// Fills constant buffers and binds everything. Returns whether anything differs from last time.
     pub fn bind(&mut self, gpu: &Gpu, frame: &Frame, draw: &Draw, textures: &[Option<Bound>; SLOTS]) -> bool {
         let changed = self.update(frame, draw, textures);
-        let ctx = &gpu.ctx;
-        unsafe {
-            for (block, vertex) in [(&mut self.vertex, true), (&mut self.pixel, false)] {
-                let Some(b) = &block.buffer else { continue };
-                if std::mem::take(&mut block.fresh) {
-                    gpu.write(b, &block.data);
-                }
-                let b = [Some(b.clone())];
-                if vertex { ctx.VSSetConstantBuffers(0, Some(&b)) } else { ctx.PSSetConstantBuffers(0, Some(&b)) }
+        for block in [&mut self.vertex, &mut self.pixel] {
+            if let Some(b) = block.buffer.as_ref().filter(|_| std::mem::take(&mut block.fresh)) {
+                gpu.write(b, &block.data);
             }
-            ctx.VSSetShader(&self.program.vs, None);
-            ctx.PSSetShader(&self.program.ps, None);
-            for &s in &self.program.pixel.textures {
-                let t = textures.get(s).and_then(Option::as_ref);
-                ctx.PSSetShaderResources(s as u32, Some(&[t.map(|t| t.srv.clone())]));
-                ctx.PSSetSamplers(s as u32, Some(&[Some(gpu.sampler(t.map(|t| t.sampling).unwrap_or_default()))]));
-            }
-            for &s in &self.program.vertex.textures {
-                let t = textures.get(s).and_then(Option::as_ref);
-                ctx.VSSetShaderResources(s as u32, Some(&[t.map(|t| t.srv.clone())]));
-                ctx.VSSetSamplers(s as u32, Some(&[Some(gpu.sampler(t.map(|t| t.sampling).unwrap_or_default()))]));
+        }
+        gpu.bind_program(&self.program.vs, &self.program.ps, [self.vertex.buffer.as_ref(), self.pixel.buffer.as_ref()]);
+        for (vertex, slots) in [(false, &self.program.pixel.textures), (true, &self.program.vertex.textures)] {
+            for &s in slots.iter().filter(|s| **s < SLOTS) {
+                let t = textures[s].as_ref();
+                gpu.bind_texture(vertex, s, t.map(|t| &t.srv), t.map(|t| t.sampling).unwrap_or_default());
             }
         }
         gpu.set_states(self.blend, self.cull, self.depth);
@@ -348,12 +337,15 @@ impl Pass {
         }
         for &s in self.program.pixel.textures.iter().chain(&self.program.vertex.textures).filter(|s| **s < SLOTS) {
             let same = |a: &Bound, b: &Bound| a.version == b.version && a.srv == b.srv;
-            changed |= match (&self.seen[s], &textures[s]) {
+            let moved = match (&self.seen[s], &textures[s]) {
                 (Some(a), Some(b)) => !same(a, b),
                 (None, None) => false,
                 _ => true,
             };
-            self.seen[s] = textures[s].clone();
+            if moved {
+                self.seen[s] = textures[s].clone();
+                changed = true;
+            }
         }
         changed
     }

@@ -84,6 +84,7 @@ impl Stage {
             c.Draw(4, 0);
         }
         gpu.unbind_textures();
+        gpu.forget();
     }
 }
 

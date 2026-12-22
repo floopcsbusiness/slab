@@ -159,7 +159,7 @@ pub struct Program {
     pub pixel: Stage,
     pub attributes: Vec<String>,
     code: Vec<u8>,
-    layouts: RefCell<HashMap<&'static str, ID3D11InputLayout>>,
+    layouts: RefCell<Vec<(&'static str, ID3D11InputLayout)>>,
 }
 
 /// One vertex attribute a mesh offers: name, format, byte offset.
@@ -292,8 +292,8 @@ impl Source2 {
 impl Program {
     /// Input layout for a mesh. Attributes the mesh lacks read zeros from slot 1.
     pub fn layout(&self, gpu: &Gpu, mesh: &'static str, elements: &[Element], instanced: bool) -> Result<ID3D11InputLayout> {
-        if let Some(l) = self.layouts.borrow().get(mesh) {
-            return Ok(l.clone());
+        if let Some(l) = self.layouts.borrow().iter().find(|l| l.0 == mesh) {
+            return Ok(l.1.clone());
         }
         let desc: Vec<_> = self
             .attributes
@@ -315,7 +315,7 @@ impl Program {
         let mut l = None;
         dx!("create input layout", unsafe { gpu.dev.CreateInputLayout(&desc, &self.code, Some(&mut l)) })?;
         let l = l.unwrap();
-        self.layouts.borrow_mut().insert(mesh, l.clone());
+        self.layouts.borrow_mut().push((mesh, l.clone()));
         Ok(l)
     }
 }

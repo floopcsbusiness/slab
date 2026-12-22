@@ -40,7 +40,9 @@ fn main() -> formats::Result<()> {
         let (dis, t0, t1) = (query(&gpu, D3D11_QUERY_TIMESTAMP_DISJOINT), query(&gpu, D3D11_QUERY_TIMESTAMP), query(&gpu, D3D11_QUERY_TIMESTAMP));
         let get = |q: &ID3D11Query, p: *mut std::ffi::c_void, size| unsafe {
             use windows::core::Interface;
-            while (gpu.ctx.vtable().GetData)(gpu.ctx.as_raw(), q.as_raw(), p, size, 0) != windows::Win32::Foundation::S_OK {}
+            while (gpu.ctx.vtable().GetData)(gpu.ctx.as_raw(), q.as_raw(), p, size, 0) != windows::Win32::Foundation::S_OK {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
         };
         let (c0, p0) = (cpu(false), cpu(true));
         let (mut step, mut draw, mut on_gpu, mut changed) = (0.0, 0.0, 0.0, 0);

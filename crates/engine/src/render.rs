@@ -497,7 +497,6 @@ impl Renderer {
             if let Some(d) = &self.screen.depth {
                 self.gpu.ctx.ClearDepthStencilView(d, D3D11_CLEAR_DEPTH.0 as u32, 1.0, 0);
             }
-            self.gpu.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         }
         self.screen.version += 1;
         for (l, _) in self.layers.iter_mut().zip(&world.objects).filter(|(_, o)| !o.alive) {
@@ -574,14 +573,8 @@ impl Renderer {
 
     pub fn draw_quad(&self, stage: &Stage, buffer: &ID3D11Buffer, first: u32) -> Result<()> {
         let layout = stage.pass.program.layout(&self.gpu, "quad", QUAD, false)?;
-        unsafe {
-            let c = &self.gpu.ctx;
-            c.IASetInputLayout(&layout);
-            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-            let (b, s, o) = ([Some(buffer.clone()), Some(self.zero.clone())], [20u32, 0], [0u32, 0]);
-            c.IASetVertexBuffers(0, 2, Some(b.as_ptr()), Some(s.as_ptr()), Some(o.as_ptr()));
-            c.Draw(4, first);
-        }
+        self.gpu.bind_shape(&layout, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, [buffer, &self.zero], 20);
+        unsafe { self.gpu.ctx.Draw(4, first) };
         Ok(())
     }
 
@@ -718,7 +711,6 @@ impl Bloom {
             s.pass.bind(&r.gpu, frame, &d, &tex);
             r.draw_quad(s, &r.ndc.buffer, 0)
         };
-        let main = std::mem::replace(&mut r.screen.main, r.gpu.target(1, 1, DXGI_FORMAT_R8_UNORM, false)?);
         let hdr = r.hdr;
         let strength = if hdr { g.num("bloomhdrstrength", 2.0) } else { g.num("bloomstrength", 2.0) };
         self.first.pass.set("bloomstrength", &[strength]);
@@ -726,10 +718,10 @@ impl Bloom {
         self.first.pass.set("bloomtint", &tint);
         let t = &self.targets;
         if !hdr {
-            pass(r, &mut self.first, &t[0], &[&main], 1.0)?;
+            pass(r, &mut self.first, &t[0], &[&r.screen.main], 1.0)?;
             pass(r, &mut self.down, &t[1], &[&t[0]], 1.0)?;
             pass(r, &mut self.up, &t[2], &[&t[1]], 1.0)?;
-            pass(r, &mut self.combine, &self.out, &[&main, &t[2]], 1.0)?;
+            pass(r, &mut self.combine, &self.out, &[&r.screen.main, &t[2]], 1.0)?;
         } else {
             let threshold = g.num("bloomhdrthreshold", 1.0);
             let knee = threshold * g.num("bloomhdrfeather", 0.1);
@@ -739,17 +731,17 @@ impl Bloom {
             self.up.pass.set("scatter", &[scatter]);
             // Wider scatter adds light, so the original tones the strength down to match. Measured, not documented.
             self.first.pass.set("bloomstrength", &[strength / (1.0 + scatter.powi((n as i32 - 2).max(0)))]);
-            pass(r, &mut self.first, &t[0], &[&main], 1.0)?;
+            pass(r, &mut self.first, &t[0], &[&r.screen.main], 1.0)?;
             for i in 1..n {
                 pass(r, &mut self.down, &t[i], &[&t[i - 1]], 1.0)?;
             }
             for i in (1..n).rev() {
                 pass(r, &mut self.up, &t[i - 1], &[&t[i]], 0.5)?;
             }
-            pass(r, &mut self.combine, &self.out, &[&main, &t[0]], 1.0)?;
+            pass(r, &mut self.combine, &self.out, &[&r.screen.main, &t[0]], 1.0)?;
         }
         // The combined picture becomes the frame; the old frame is reused next time.
-        r.screen.main = std::mem::replace(&mut self.out, main);
+        std::mem::swap(&mut r.screen.main, &mut self.out);
         r.screen.version += 1;
         Ok(())
     }

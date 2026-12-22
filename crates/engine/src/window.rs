@@ -80,6 +80,7 @@ impl Surface {
         unsafe {
             self.gpu.unbind_textures();
             self.gpu.ctx.OMSetRenderTargets(None, None);
+            self.gpu.forget();
             dx!("resize screen", self.chain.ResizeBuffers(0, w.max(1), h.max(1), DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)))
         }
     }

@@ -581,6 +581,7 @@ impl Shell {
         self.gpu.unbind_textures();
         unsafe {
             self.gpu.ctx.OMSetRenderTargets(None, None);
+            self.gpu.forget();
             if let Err(e) = self.chain.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)) {
                 crate::log(&format!("interface: {}", e.message()));
             }

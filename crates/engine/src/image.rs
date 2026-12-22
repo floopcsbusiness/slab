@@ -133,13 +133,9 @@ impl Mesh {
     pub fn draw(&self, r: &Renderer, stage: &Stage, padded: bool) -> Result<()> {
         let layout = stage.pass.program.layout(&r.gpu, "skinned", SKINNED, false)?;
         let v = self.padded.as_ref().filter(|_| padded).unwrap_or(&self.vertices);
+        r.gpu.bind_shape(&layout, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, [v, &r.zero], size_of::<formats::mdl::Vertex>() as u32);
         unsafe {
             let c = &r.gpu.ctx;
-            c.IASetInputLayout(&layout);
-            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            let stride = size_of::<formats::mdl::Vertex>() as u32;
-            let (b, s, o) = ([Some(v.clone()), Some(r.zero.clone())], [stride, 0], [0u32, 0]);
-            c.IASetVertexBuffers(0, 2, Some(b.as_ptr()), Some(s.as_ptr()), Some(o.as_ptr()));
             c.IASetIndexBuffer(&self.indices, DXGI_FORMAT_R32_UINT, 0);
             c.DrawIndexed(self.count, 0, 0);
         }

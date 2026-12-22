@@ -135,6 +135,7 @@ impl Painter {
         self.gpu.write(&self.indices.0, &indices);
         self.gpu.write(&self.screen, &[2.0 * scale / onto.w as f32, 2.0 * scale / onto.h as f32, 0.0, 0.0]);
         let c = &self.gpu.ctx;
+        self.gpu.forget();
         unsafe {
             self.gpu.bind_target(onto, None);
             c.IASetInputLayout(&self.layout);
@@ -166,6 +167,7 @@ impl Painter {
                 i += m.indices.len() as u32;
             }
         }
+        self.gpu.forget();
         changes.free.drain().for_each(|id| self.remove(id));
         Ok(())
     }

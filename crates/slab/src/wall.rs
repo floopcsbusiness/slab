@@ -257,6 +257,10 @@ struct Player<'a> {
     /// Redraw even if the content did not change.
     dirty: bool,
     swept: Instant,
+    /// Since when a scene has looked the same.
+    still: Instant,
+    /// Mouse position and button at the last frame.
+    mouse: (POINT, bool),
     /// Problems that were already reported.
     said: HashSet<String>,
 }
@@ -297,10 +301,12 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
         let active = running || p.leaving.is_some() || !p.shown && web || p.dirty;
         if active {
             let now = Instant::now();
-            // After a hiccup, carry on instead of jumping ahead.
-            let dt = if running { (now - last).as_secs_f32().min(0.2) } else { 0.0 };
-            last = now;
-            p.frame(dt)?;
+            if !p.rests(now - last) {
+                // After a hiccup, carry on instead of jumping ahead.
+                let dt = if running { (now - last).as_secs_f32().min(0.2) } else { 0.0 };
+                last = now;
+                p.frame(dt)?;
+            }
             due += Duration::from_secs_f32(1.0 / p.pace());
             due = due.max(Instant::now());
         }
@@ -321,6 +327,14 @@ fn sleep(timer: HANDLE, time: Duration) {
             1
         };
         MsgWaitForMultipleObjectsEx(Some(&handles[..n]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+}
+
+fn mouse() -> (POINT, bool) {
+    let mut at = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+        (at, GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0)
     }
 }
 
@@ -390,6 +404,8 @@ impl<'a> Player<'a> {
             shown: false,
             dirty: true,
             swept: Instant::now(),
+            still: Instant::now(),
+            mouse: Default::default(),
             said: HashSet::new(),
         };
         p.fit()?;
@@ -478,13 +494,21 @@ impl<'a> Player<'a> {
         }
     }
 
+    /// Whether a scene that has not changed for a while can go without the frame that is due.
+    fn rests(&self, since: Duration) -> bool {
+        matches!(&self.content, Content::Scene(s) if !(self.setup.project.audio && s.hears()))
+            && self.shown
+            && !self.dirty
+            && self.leaving.is_none()
+            && self.still.elapsed() > Duration::from_millis(500)
+            && since < Duration::from_millis(100)
+            && self.mouse == mouse()
+    }
+
     /// What the mouse does, as seen by the picture.
-    fn input(&self) -> Input {
-        let mut at = POINT::default();
-        let down = unsafe {
-            let _ = GetCursorPos(&mut at);
-            GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0
-        };
+    fn input(&mut self) -> Input {
+        self.mouse = mouse();
+        let (at, down) = self.mouse;
         let inside = |o: &&Output| {
             let r = o.spot.rect;
             (r[0]..r[0] + r[2]).contains(&at.x) && (r[1]..r[1] + r[3]).contains(&at.y)
@@ -566,7 +590,7 @@ impl<'a> Player<'a> {
         };
         let gone = self.leaving.as_ref().map(|l| (l.since.elapsed().as_secs_f32() / l.seconds.max(0.01)).min(1.0));
         if changed || self.dirty || gone.is_some() {
-            self.dirty = false;
+            (self.dirty, self.still) = (false, Instant::now());
             self.paint(gone)?;
         }
         if gone == Some(1.0) {
