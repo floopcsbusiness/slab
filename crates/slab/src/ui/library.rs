@@ -293,7 +293,14 @@ fn filled(p: &Painter, rect: Rect, tex: &TextureHandle, opacity: f32) {
     let s = tex.resolution_vec2();
     let k = (rect.width() / s.x).max(rect.height() / s.y);
     let part = vec2(rect.width() / k / s.x, rect.height() / k / s.y);
-    p.image(tex.id(), rect, Rect::from_center_size(pos2(0.5, 0.5), part), Color32::WHITE.gamma_multiply(opacity));
+    let (part, color) = (Rect::from_center_size(pos2(0.5, 0.5), part), Color32::WHITE.gamma_multiply(opacity));
+    let round = super::look::corner(rect);
+    if round > 0.0 {
+        // Frames around it are not put on whole pixels either while they grow.
+        p.add(egui::epaint::RectShape::filled(rect, round, color).with_texture(tex.id(), part).with_round_to_pixels(false));
+    } else {
+        p.image(tex.id(), rect, part, color);
+    }
 }
 
 fn load(job: &Job) -> Option<Frames> {

@@ -142,7 +142,7 @@ impl App {
             }
         });
         let r = left.response.rect;
-        ui.painter().vline(r.max.x - 1.0, r.y_range(), Stroke::new(2.0, p.ink));
+        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::edge());
         CentralPanel::no_frame().show(ui, |ui| {
             let view = ui.max_rect();
             ScrollArea::vertical().auto_shrink(false).id_salt("options").show(ui, |ui| {
@@ -280,8 +280,7 @@ impl App {
         if b.clicked() {
             self.options.programs = crate::rules::open_programs();
         }
-        let p = pal();
-        Popup::from_toggle_button_response(&b).frame(Frame::new().fill(p.paper).stroke(Stroke::new(2.0, p.ink))).gap(4.0).width(250.0).show(|ui| {
+        Popup::from_toggle_button_response(&b).frame(look::menu()).gap(4.0).width(250.0).show(|ui| {
             ui.set_width(250.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
@@ -421,6 +420,21 @@ fn part_name(ui: &mut Ui, i: usize, name: &str, on: bool) -> Response {
     r.widget_info(|| WidgetInfo::selected(Role::Link, true, on, name));
     let t = follow(ui.ctx(), Id::unique(("part name", i)), on as u8 as f32, 0.3, LIFT);
     let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.15, EASE);
+    if look() == look::Look::Minimal {
+        // Left of the words as far as the headings on the other pages.
+        let back = mix(look::veil(0.08 * h), mix(p.paper, p.accent, 0.24), t);
+        ui.painter().rect_filled(rect, 8.0, back);
+        let g = caps(ui.painter(), name, medium(13.0), Color32::PLACEHOLDER, rect.width() - 20.0, 1);
+        ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - g.size().y / 2.0), g, mix(p.ink, p.deep, t));
+        ring(ui, rect.shrink(3.0), &r);
+        return r.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    if look() == look::Look::Terminal {
+        let g = caps(ui.painter(), &format!("{} {name}", if on { ">" } else { " " }), medium(12.0), Color32::PLACEHOLDER, rect.width() - 14.0, 1);
+        inverse(ui.painter(), pos2(rect.min.x + 7.0, rect.center().y - g.size().y / 2.0), g, if on { rect } else { super::kit::part(rect, h) }, p.ink);
+        ring(ui, rect.shrink(4.0), &r);
+        return r.on_hover_cursor(CursorIcon::PointingHand);
+    }
     ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(rect.width() * t, rect.height())), 0.0, p.ink);
     let g = caps(ui.painter(), name, medium(12.0), Color32::PLACEHOLDER, rect.width() - 20.0, 1);
     let at = pos2(rect.min.x + 8.0 * t + 4.0 * h, rect.center().y - g.size().y / 2.0);

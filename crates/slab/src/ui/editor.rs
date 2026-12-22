@@ -410,7 +410,11 @@ impl App {
             let paint = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("drop")));
             let all = ctx.content_rect();
             paint.rect_filled(all, 0.0, p.paper.gamma_multiply(0.85));
-            paint.rect_stroke(all.shrink(14.0), 0.0, Stroke::new(4.0, p.accent), StrokeKind::Inside);
+            match look() {
+                look::Look::Slab => _ = paint.rect_stroke(all.shrink(14.0), 0.0, Stroke::new(4.0, p.accent), StrokeKind::Inside),
+                look::Look::Minimal => _ = paint.rect(all.shrink(16.0), look::ROUND, p.accent.gamma_multiply(0.12), Stroke::new(2.0, p.accent), StrokeKind::Inside),
+                look::Look::Terminal => look::brackets(&paint, all.shrink(20.0), 1.0, p.accent),
+            }
             let g = caps(&paint, "Drop it here", medium(30.0), p.ink, 600.0, 1);
             paint.galley(all.center() - g.size() / 2.0, g, p.ink);
         }
@@ -665,7 +669,7 @@ impl App {
             });
         });
         let r = r.response.rect;
-        ui.painter().hline(r.x_range(), r.max.y - 1.0, Stroke::new(2.0, p.ink));
+        ui.painter().hline(r.x_range(), r.max.y - 1.0, look::edge());
     }
 
     /// Videos and pages have nothing inside to change here.
@@ -677,13 +681,12 @@ impl App {
         Frame::new().inner_margin(24.0).show(ui, |ui| {
             let wide = ui.available_width().min(760.0);
             let (rect, _) = ui.allocate_exact_size(vec2(wide, wide * 0.5625), Sense::hover());
-            ui.painter().rect_filled(rect.translate(Vec2::splat(6.0)), 0.0, pal().accent);
-            ui.painter().rect_filled(rect, 0.0, pal().surface);
+            super::details::stand(ui, rect, 6.0, pal().surface);
             if let Some(f) = picture {
                 let ctx = ui.ctx().clone();
                 self.pictures.show(&ctx, ui.painter(), Id::unique(("plain", &dir)), rect, Job::Still(f), None);
             }
-            ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, pal().ink), StrokeKind::Inside);
+            rim(ui.painter(), rect, 0.0, 0.0);
             ui.add_space(16.0);
             text(ui, &file, 13.0, pal().ink);
             let words = if web { "Pages are changed in their own files. Speed, volume and placement are options of the wallpaper on the Installed page." } else { "Speed, volume, placement and colors are options of the wallpaper on the Installed page." };
@@ -714,7 +717,7 @@ impl App {
         });
         let lines = [left.response.rect.max.x - 1.0, right.response.rect.min.x + 1.0];
         CentralPanel::no_frame().show(ui, |ui| self.view(ui));
-        lines.iter().for_each(|x| _ = ui.painter().vline(*x, left.response.rect.y_range(), Stroke::new(2.0, p.ink)));
+        lines.iter().for_each(|x| _ = ui.painter().vline(*x, left.response.rect.y_range(), look::edge()));
     }
 
     fn keys(&mut self, ui: &mut Ui) {
@@ -770,7 +773,10 @@ impl App {
         let now = Instant::now();
         let dt = (now - w.last).as_secs_f32().min(0.1);
         w.last = now;
-        ui.painter().rect_filled(rect.translate(Vec2::splat(6.0)), 0.0, p.accent);
+        // The picture keeps its square corners in every style: what is at the edge of a wallpaper has to be seen here.
+        if look() == look::Look::Slab {
+            ui.painter().rect_filled(rect.translate(Vec2::splat(6.0)), 0.0, p.accent);
+        }
         ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
         let mut moved = None;
         if let Some(s) = &mut w.live {
@@ -804,7 +810,7 @@ impl App {
                     } else {
                         paint.add(Shape::closed_line(o.clone(), Stroke::new(4.0, Color32::BLACK)));
                         paint.add(Shape::closed_line(o.clone(), Stroke::new(2.0, p.accent)));
-                        o.iter().for_each(|c| _ = paint.rect(Rect::from_center_size(*c, Vec2::splat(9.0)), 0.0, p.paper, Stroke::new(2.0, p.accent), StrokeKind::Inside));
+                        o.iter().for_each(|c| _ = paint.rect(Rect::from_center_size(*c, Vec2::splat(9.0)), if look() == look::Look::Minimal { 4.5 } else { 0.0 }, p.paper, Stroke::new(2.0, p.accent), StrokeKind::Inside));
                     }
                 }
                 if r.dragged() && r.drag_delta() != Vec2::ZERO {
@@ -817,7 +823,7 @@ impl App {
             // As smooth as wallpapers usually are, without drawing for nothing.
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
-        ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, p.ink), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect, 0.0, look::edge(), StrokeKind::Outside);
         if let Some((id, d)) = moved {
             let time = ui.ctx().time();
             if let Some(o) = w.at(id).map(|i| &w.scene["objects"][i]).filter(|o| json::boolean(bare(&o["locktransforms"])) != Some(true)) {
@@ -897,8 +903,7 @@ impl App {
     }
 
     fn add_menu(&mut self, r: &Response, now: f64) {
-        let p = pal();
-        let frame = Frame::new().fill(p.paper).stroke(Stroke::new(2.0, p.ink));
+        let frame = look::menu();
         let ready = self.editor.ready.clone();
         let mut failed = None;
         Popup::from_toggle_button_response(r).close_behavior(PopupCloseBehavior::CloseOnClickOutside).frame(frame).gap(4.0).width(270.0).show(|ui| {
@@ -927,7 +932,7 @@ impl App {
                 let more = make::picture_layer("models/util/solidlayer.json", [(c[0] / 3.0) as u32, (c[1] / 3.0) as u32], 1.0);
                 w.rebuild("add", now, |w| w.pick = Some(make::add_layer(&mut w.scene, "Color", more)));
             }
-            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().min.y + 1.0, Stroke::new(2.0, p.ink));
+            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().min.y + 1.0, look::edge());
             ui.add_space(3.0);
             let (find, mut enter) = finder(ui, Id::unique("add find"));
             ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
@@ -1089,7 +1094,8 @@ impl App {
         let p = pal();
         if o["text"]["script"].is_null() {
             let mut t = bare(&o["text"]).as_str().unwrap_or_default().to_owned();
-            let frame = Frame::new().fill(p.surface).stroke(Stroke::new(2.0, p.ink)).inner_margin(Margin::symmetric(10, 7));
+            let round = if look() == look::Look::Minimal { 10.0 } else { 0.0 };
+            let frame = Frame::new().fill(p.surface).stroke(look::edge()).corner_radius(round).inner_margin(Margin::symmetric(10, 7));
             let r = frame.show(ui, |ui| ui.add(TextEdit::multiline(&mut t).frame(Frame::NONE).font(font(13.0)).desired_rows(2).desired_width(ui.available_width()))).inner;
             r.clone().accessible_name("Text");
             if r.changed() {

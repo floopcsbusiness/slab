@@ -21,6 +21,9 @@ const PIXEL: &str = "
 Texture2D t : register(t0); SamplerState s : register(s0);
 float4 main(float4 at : SV_Position, float2 u : TEXCOORD0, float4 k : COLOR0) : SV_Target { return k * t.Sample(s, u); }";
 
+/// What is drawn with this takes away from all that lies below it, by as much as it is opaque. For a window that one can see through.
+pub const FADE: TextureId = TextureId::User(u64::MAX);
+
 struct Picture {
     tex: Option<ID3D11Texture2D>,
     srv: ID3D11ShaderResourceView,
@@ -33,6 +36,7 @@ pub struct Painter {
     ps: ID3D11PixelShader,
     layout: ID3D11InputLayout,
     blend: ID3D11BlendState,
+    fade: ID3D11BlendState,
     screen: ID3D11Buffer,
     vertices: (ID3D11Buffer, usize),
     indices: (ID3D11Buffer, usize),
@@ -43,7 +47,7 @@ impl Painter {
     pub fn new(gpu: &Rc<Gpu>, cache: &Cache) -> Result<Self> {
         let e = |e: windows::core::Error| format!("interface: {}", e.message());
         let (v, p) = (cache.compile(VERTEX, s!("vs_5_0"))?, cache.compile(PIXEL, s!("ps_5_0"))?);
-        let (mut vs, mut ps, mut layout, mut blend) = (None, None, None, None);
+        let (mut vs, mut ps, mut layout, mut blend, mut fade) = (None, None, None, None, None);
         let field = |name, format, at| D3D11_INPUT_ELEMENT_DESC { SemanticName: name, Format: format, AlignedByteOffset: at, ..Default::default() };
         let fields = [field(s!("POSITION"), DXGI_FORMAT_R32G32_FLOAT, 0), field(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 8), field(s!("COLOR"), DXGI_FORMAT_R8G8B8A8_UNORM, 16)];
         let mut b = D3D11_BLEND_DESC::default();
@@ -62,12 +66,15 @@ impl Painter {
             gpu.dev.CreatePixelShader(&p, None, Some(&mut ps)).map_err(e)?;
             gpu.dev.CreateInputLayout(&fields, &v, Some(&mut layout)).map_err(e)?;
             gpu.dev.CreateBlendState(&b, Some(&mut blend)).map_err(e)?;
+            (b.RenderTarget[0].SrcBlend, b.RenderTarget[0].SrcBlendAlpha) = (D3D11_BLEND_ZERO, D3D11_BLEND_ZERO);
+            gpu.dev.CreateBlendState(&b, Some(&mut fade)).map_err(e)?;
         }
         Ok(Self {
             vs: vs.ok_or("interface")?,
             ps: ps.ok_or("interface")?,
             layout: layout.ok_or("interface")?,
             blend: blend.ok_or("interface")?,
+            fade: fade.ok_or("interface")?,
             screen: gpu.dynamic_buffer(16, D3D11_BIND_CONSTANT_BUFFER)?,
             vertices: (gpu.dynamic_buffer(1 << 18, D3D11_BIND_VERTEX_BUFFER)?, 1 << 18),
             indices: (gpu.dynamic_buffer(1 << 17, D3D11_BIND_INDEX_BUFFER)?, 1 << 17),
@@ -150,9 +157,10 @@ impl Painter {
             c.RSSetState(&self.gpu.raster(false, true));
             let (mut v, mut i, mut last) = (0, 0, None);
             for (clip, m) in &meshes {
-                if let Some(p) = self.pictures.get(&m.texture_id) {
+                if let Some(p) = self.pictures.get(if m.texture_id == FADE { &TextureId::Managed(0) } else { &m.texture_id }) {
                     if last != Some(m.texture_id) {
                         last = Some(m.texture_id);
+                        c.OMSetBlendState(if m.texture_id == FADE { &self.fade } else { &self.blend }, None, u32::MAX);
                         c.PSSetShaderResources(0, Some(&[Some(p.srv.clone())]));
                         c.PSSetSamplers(0, Some(&[Some(self.gpu.sampler(Sampling { point: p.sharp, clamp: true, ..Default::default() }))]));
                     }

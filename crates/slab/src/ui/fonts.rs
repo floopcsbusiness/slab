@@ -45,7 +45,11 @@ pub fn set(ctx: &Context, look: Look) {
     let mut fonts = FontDefinitions::empty();
     for (i, name) in ["regular", "medium"].into_iter().enumerate() {
         let theirs = from_windows.and_then(|f| map(&format!(r"{folder}\Fonts\{}", f[i])));
-        let data = theirs.map_or_else(|| FontData::from_static(own[i]), |m| FontData::from_static(m.0));
+        let mut data = theirs.map_or_else(|| FontData::from_static(own[i]), |m| FontData::from_static(m.0));
+        if look == Look::Terminal {
+            // Consolas sits high in its line.
+            data.tweak.y_offset_factor = 0.14;
+        }
         fonts.font_data.insert(name.into(), Arc::new(data));
     }
     fonts.families.insert(FontFamily::Proportional, vec!["regular".into()]);

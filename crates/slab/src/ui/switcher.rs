@@ -75,7 +75,10 @@ impl App {
                 text(ui, "Arrows choose, Enter shows it, Esc closes", 12.0, p.soft);
             });
         });
-        ui.painter().rect_stroke(r.response.rect, 0.0, Stroke::new(2.0, p.ink), StrokeKind::Inside);
+        // Windows rounds the window in the Minimal style, and draws the line that fits.
+        if look() != look::Look::Minimal {
+            ui.painter().rect_stroke(r.response.rect, 0.0, look::edge(), StrokeKind::Inside);
+        }
     }
 }
 

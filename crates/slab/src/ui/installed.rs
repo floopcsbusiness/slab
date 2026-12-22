@@ -1,7 +1,9 @@
 //! The page with all wallpapers.
 use super::kit::*;
 use super::library::{Entry, Job, Origin};
+use super::look::{self, Look};
 use super::*;
+use egui::emath::GuiRounding;
 use crate::settings::Browser;
 use formats::project::Kind;
 use std::collections::BTreeSet;
@@ -52,7 +54,7 @@ impl App {
         let side = Frame::new().fill(p.paper).inner_margin(Margin { left: 20, right: 8, top: 18, bottom: 0 });
         let left = Panel::left("where").exact_size(258.0).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| self.where_panel(ui));
         let r = left.response.rect;
-        ui.painter().vline(r.max.x - 1.0, r.y_range(), Stroke::new(2.0, p.ink));
+        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::edge());
         let open = self.pick.as_ref().and_then(|k| self.library.get(k)).cloned();
         drawer(ui, "details", open.is_some(), |ui| {
             if let Some(e) = open {
@@ -208,7 +210,8 @@ impl App {
         if on {
             tag(&paint, image.left_top() + vec2(8.0, 8.0), "On", p.accent, p.on);
         }
-        let kind = if e.p.preset { "PRESET" } else { e.p.kind.label() };
+        let kind = recased(if e.p.preset { "PRESET" } else { e.p.kind.label() }, look());
+        let kind = &*kind;
         tag(&paint, pos2(image.min.x + 8.0, image.max.y - 27.0), kind, p.ink, p.paper);
         // The star shows itself when the pointer comes, or when it is set.
         let favorite = self.set.favorites.contains(&e.key);
@@ -225,9 +228,17 @@ impl App {
             let jump = follow(ui.ctx(), id.with("star jump"), 0.0, 0.5, SPRING);
             let mut top = ui.new_child(UiBuilder::new().max_rect(rect));
             top.multiply_opacity(star * paint.opacity());
-            top.painter().rect_filled(spot.expand(jump * 5.0), 0.0, p.paper);
-            top.painter().rect_stroke(spot.expand(jump * 5.0), 0.0, Stroke::new(2.0, if s.hovered() { p.accent } else { p.ink }), StrokeKind::Inside);
-            morph(top.painter(), id.with(("star icon", &e.key)), spot.center(), 13.0 + jump * 9.0, if favorite { STAR } else { STAR_OFF }, if favorite { p.accent } else { p.ink }, false);
+            if look() == Look::Minimal {
+                let over = follow(ui.ctx(), id.with("star over"), s.hovered() as u8 as f32, 0.2, SPRING);
+                let spot = spot.expand(jump * 3.0 + over * 1.5);
+                look::gliding(top.painter(), spot, look::capsule(spot), Color32::from_black_alpha(140), Stroke::NONE);
+                let color = if favorite { hex(0xFFD60A) } else { Color32::WHITE };
+                morph(top.painter(), id.with(("star icon", &e.key)), spot.center(), 11.0 + jump * 4.0, if favorite { STAR } else { STAR_OFF }, color, false);
+            } else {
+                top.painter().rect_filled(spot.expand(jump * 5.0), 0.0, p.paper);
+                top.painter().rect_stroke(spot.expand(jump * 5.0), 0.0, Stroke::new(2.0, if s.hovered() { p.accent } else { p.ink }), StrokeKind::Inside);
+                morph(top.painter(), id.with(("star icon", &e.key)), spot.center(), 13.0 + jump * 9.0, if favorite { STAR } else { STAR_OFF }, if favorite { p.accent } else { p.ink }, false);
+            }
         }
         if r.clicked() {
             self.pick = Some(e.key.clone());
@@ -347,12 +358,14 @@ impl App {
         let t = screens.iter().map(|s| s.rect[1]).min().unwrap_or(0) as f32;
         let r = screens.iter().map(|s| s.rect[0] + s.rect[2]).max().unwrap_or(1) as f32;
         let b = screens.iter().map(|s| s.rect[1] + s.rect[3]).max().unwrap_or(1) as f32;
-        let scale = ((wide - 8.0) / (r - l).max(1.0)).min(170.0 / (b - t).max(1.0));
+        // Room for the line around the chosen one, and for rising.
+        let side = if look() == Look::Slab || screens.len() > 1 { 4.0 } else { 0.0 };
+        let scale = ((wide - side * 2.0) / (r - l).max(1.0)).min(170.0 / (b - t).max(1.0));
         let (area, _) = ui.allocate_exact_size(vec2(wide, (b - t) * scale + 6.0), Sense::hover());
         let separate = self.set.layout == Layout::Separate;
         for (i, s) in screens.iter().enumerate() {
             let [x, y, w, h] = s.rect.map(|v| v as f32 * scale);
-            let rect = Rect::from_min_size(area.min + vec2(x - l * scale + 4.0, y - t * scale + 3.0), vec2(w, h)).shrink(2.0);
+            let rect = Rect::from_min_size(area.min + vec2(x - l * scale + side, y - t * scale + 3.0), vec2(w, h)).shrink(side / 2.0);
             let id = Id::unique(("screen", &s.id));
             let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let chosen = !separate || i == self.screen.min(screens.len() - 1);
@@ -360,8 +373,12 @@ impl App {
             if r.clicked() {
                 self.screen = i;
             }
-            let (face, up) = lift(ui, rect, &r, if screens.len() > 1 { 3.0 } else { 0.0 });
-            ui.painter().rect_filled(face, 0.0, p.surface);
+            let (face, up) = match look() {
+                Look::Minimal if screens.len() > 1 => grow(ui, rect, &r),
+                Look::Minimal => (rect.round_to_pixels(ui.pixels_per_point()), 0.0),
+                _ => lift(ui, rect, &r, if screens.len() > 1 { 3.0 } else { 0.0 }),
+            };
+            ui.painter().rect_filled(face, look::corner(face), p.surface);
             let area = if separate { s.id.as_str() } else { settings::ALL };
             let shown = self.link.state.shown.iter().find(|x| x.area == area).cloned();
             if let Some(e) = shown.as_ref().and_then(|x| self.library.get(&x.folder)).cloned() {
@@ -369,9 +386,16 @@ impl App {
                 self.picture(ui.ctx(), &paint, id.with(&e.key), face, &e, false);
             }
             let line = if chosen { p.accent } else { mix(p.ink, p.accent, up) };
-            ui.painter().rect_stroke(face, 0.0, Stroke::new(if chosen { 3.0 } else { 2.0 }, line), StrokeKind::Inside);
+            if look() == Look::Slab {
+                ui.painter().rect_stroke(face, 0.0, Stroke::new(if chosen { 3.0 } else { 2.0 }, line), StrokeKind::Inside);
+            } else {
+                // With a single screen there is nothing to choose.
+                rim(ui.painter(), face, up, if screens.len() > 1 { follow(ui.ctx(), id.with("on"), chosen as u8 as f32, 0.25, LIFT) } else { 0.0 });
+            }
             tag(ui.painter(), face.left_top() + vec2(8.0, 8.0), &(i + 1).to_string(), if chosen { p.accent } else { p.ink }, if chosen { p.on } else { p.paper });
-            ring(ui, rect.shrink(4.0), &r);
+            if look() == Look::Slab || screens.len() == 1 {
+                ring(ui, rect.shrink(4.0), &r);
+            }
         }
         let now = self.screen.min(screens.len().saturating_sub(1));
         if let Some(s) = screens.get(now) {
@@ -498,7 +522,7 @@ pub fn drawer(ui: &mut Ui, salt: &'static str, open: bool, add: impl FnOnce(&mut
         add(&mut ui.new_child(UiBuilder::new().max_rect(all)));
     });
     let r = r.response.rect;
-    ui.painter().vline(r.min.x + 1.0, r.y_range(), Stroke::new(2.0, p.ink));
+    ui.painter().vline(r.min.x + 1.0, r.y_range(), look::edge());
 }
 
 /// A card with a picture and a name.
@@ -528,7 +552,10 @@ impl Tile<'_> {
         let t = appear(ui.ctx(), id.with("in"), self.late, 0.45, RISE);
         let mut part = ui.new_child(UiBuilder::new().max_rect(self.rect));
         part.multiply_opacity(t);
-        let rect = self.rect.translate(vec2(0.0, 16.0 * (1.0 - t)));
+        let rect = self.rect.translate(vec2(0.0, rise() * (1.0 - t)));
+        if look() != Look::Slab {
+            return self.bare(ui, r, part, rect, picture);
+        }
         let (mut face, up) = if self.keys && !self.picked { (rect, 0.0) } else { lift(&part, rect, &r, 4.0) };
         let held = follow(ui.ctx(), id.with("picked"), self.picked as u8 as f32, 0.25, LIFT);
         let lit = up.max(if self.keys { held } else { 0.0 });
@@ -548,26 +575,67 @@ impl Tile<'_> {
         ring(ui, rect.shrink(3.0), &r);
         (r, paint, image)
     }
+
+    /// Without a card around it. Minimal has the name below a picture that grows, and a line around what is chosen;
+    /// Terminal has the name as a line of text that turns over, and corners around what is chosen.
+    fn bare(self, ui: &Ui, r: Response, part: Ui, rect: Rect, picture: impl FnOnce(&Context, &Painter, Rect, bool)) -> (Response, Painter, Rect) {
+        let (p, id) = (pal(), self.id);
+        let paint = part.painter().clone();
+        let whole = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - 36.0));
+        // With the keys there is only one highlight, wherever the pointer rests.
+        let quiet = self.keys && !self.picked;
+        let held = follow(ui.ctx(), id.with("picked"), self.picked as u8 as f32, 0.25, LIFT);
+        if look() == Look::Minimal {
+            let (face, up) = if quiet { (whole.round_to_pixels(ui.pixels_per_point()), 0.0) } else { grow(&part, whole, &r) };
+            look::gliding(&paint, face, look::corner(face), look::veil(0.06), Stroke::NONE);
+            picture(ui.ctx(), &paint, face, r.hovered());
+            rim(&paint, face, up, held.max((r.has_focus() && r.focused_via().is_some()) as u8 as f32));
+            let color = if self.on { p.deep } else { mix(p.soft, p.ink, up.max(held)) };
+            let g = caps(&paint, self.title, medium(12.0), color, whole.width() - 4.0, 1);
+            paint.galley(pos2(whole.min.x + 2.0, whole.max.y + 9.0), g, color);
+            return (r, paint, face);
+        }
+        let up = if quiet { 0.0 } else { touch(ui, &r).0 };
+        paint.rect_filled(whole, 0.0, p.surface);
+        picture(ui.ctx(), &paint, whole, r.hovered());
+        rim(&paint, whole, up.max(self.on as u8 as f32), held);
+        let line = Rect::from_min_max(pos2(whole.min.x, whole.max.y + 5.0), pos2(whole.max.x, whole.max.y + 25.0));
+        let lit = up.max(held);
+        let room = 16.0 * lit;
+        let g = caps(&paint, self.title, medium(11.5), Color32::PLACEHOLDER, line.width() - 6.0 - room, 1);
+        inverse(&paint, pos2(line.min.x + 4.0 + room, line.center().y - g.size().y / 2.0), g, super::kit::part(line, lit), p.ink);
+        if lit > 0.5 {
+            let sign = plain(&paint, ">", medium(11.5), p.on, 20.0, 1);
+            paint.galley(pos2(line.min.x + 5.0, line.center().y - sign.size().y / 2.0), sign, p.on);
+        }
+        ring(ui, whole.shrink(3.0), &r);
+        (r, paint, whole)
+    }
 }
 
 const GAP: f32 = 18.0;
 
+/// Next to the cards: the bar, and in the Slab style room to rise.
+fn side() -> f32 {
+    if look() == Look::Slab { 24.0 } else { 18.0 }
+}
+
 /// How many cards fit next to each other. Leaves room for the bar, and for cards that rise under the pointer.
 fn columns(ui: &Ui, size: f32) -> f32 {
-    ((ui.available_width() - 24.0 + GAP) / (size + GAP)).floor().max(1.0)
+    ((ui.available_width() - side() + GAP) / (size + GAP)).floor().max(1.0)
 }
 
 /// Puts cards in rows and draws the ones in view, and scrolls to the card `go`. They walk to their new place when the list changes. Returns whether the end is near.
 pub fn cards(ui: &mut Ui, salt: &str, size: f32, count: usize, go: Option<usize>, id: impl Fn(usize) -> Id, mut one: impl FnMut(&mut Ui, usize, Id, Rect, f32)) -> bool {
     let gap = GAP;
-    let wide = ui.available_width() - 24.0;
+    let wide = ui.available_width() - side();
     let n = columns(ui, size);
     let cell = (wide - gap * (n - 1.0)) / n;
     let high = cell + 36.0;
     let rows = (count as f32 / n).ceil();
     let r = ScrollArea::vertical().auto_shrink(false).id_salt(salt).show_viewport(ui, |ui, view| {
         ui.set_height(rows * (high + gap) + 20.0);
-        let top = ui.max_rect().min + vec2(6.0, 8.0);
+        let top = ui.max_rect().min + vec2(if look() == Look::Slab { 6.0 } else { 0.0 }, 8.0);
         if let Some(i) = go {
             let row = (i as f32 / n).floor();
             ui.scroll_to_rect(Rect::from_min_size(top + vec2(0.0, row * (high + gap)), vec2(cell, high)).expand(8.0), None);
@@ -588,6 +656,15 @@ pub fn cards(ui: &mut Ui, salt: &str, size: f32, count: usize, go: Option<usize>
 
 /// A filled word on a picture.
 pub fn tag(p: &Painter, at: Pos2, s: &str, back: Color32, word: Color32) {
+    if look() == Look::Minimal {
+        // On a picture of any colour, so not in the colours of the page.
+        let accent = back == pal().accent;
+        let (back, word) = if accent { (back, word) } else { (Color32::from_black_alpha(140), Color32::WHITE) };
+        let g = caps(p, s, medium(10.0), word, 200.0, 1);
+        let r = Rect::from_min_size(at, vec2((g.size().x + 14.0).max(19.0), 19.0));
+        look::pill(p, r, back, Stroke::NONE);
+        return p.galley(r.center() - g.size() / 2.0, g, word);
+    }
     let g = caps(p, s, medium(10.0), word, 200.0, 1);
     p.rect_filled(Rect::from_min_size(at, g.size() + vec2(10.0, 5.0)), 0.0, back);
     p.galley(at + vec2(5.0, 2.5), g, word);
@@ -596,6 +673,24 @@ pub fn tag(p: &Painter, at: Pos2, s: &str, back: Color32, word: Color32) {
 /// Blocks that jump one after the other while something loads.
 pub fn working(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(90.0, 40.0), Sense::hover());
+    let time = ui.ctx().time() as f32;
+    match look() {
+        Look::Slab => {}
+        Look::Minimal => {
+            // A ring with a gap that goes around.
+            let points = (0..=40).map(|i| rect.center() + Vec2::angled(time.fract() * std::f32::consts::TAU + i as f32 / 40.0 * 4.6) * 10.0).collect::<Vec<_>>();
+            for end in [points[0], points[40]] {
+                ui.painter().circle_filled(end, 1.25, pal().soft);
+            }
+            ui.painter().line(points, Stroke::new(2.5, pal().soft));
+            return ui.ctx().request_repaint();
+        }
+        Look::Terminal => {
+            let g = plain(ui.painter(), ["|", "/", "-", "\\"][(time * 8.0) as usize % 4], medium(20.0), pal().ink, 40.0, 1);
+            ui.painter().galley(rect.center() - g.size() / 2.0, g, pal().ink);
+            return ui.ctx().request_repaint();
+        }
+    }
     for i in 0..5 {
         let t = (ui.ctx().time() as f32 * 1.6 - i as f32 * 0.14).rem_euclid(1.6).min(1.0);
         let up = (t * std::f32::consts::PI).sin() * 14.0;

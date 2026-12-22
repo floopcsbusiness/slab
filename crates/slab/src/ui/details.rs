@@ -194,7 +194,7 @@ impl App {
                         self.pick = None;
                     }
                     let size = self.library.sizes.get(&e.key).map_or("...".into(), |s| bytes(*s));
-                    let kind = if e.p.preset { "PRESET" } else { e.p.kind.label() };
+                    let kind = recased(if e.p.preset { "PRESET" } else { e.p.kind.label() }, look());
                     text(ui, &format!("{kind}  /  {size}  /  {}", date(e.updated)), 11.5, p.soft);
                     if !e.p.tags.is_empty() || e.p.rating != "Everyone" {
                         let mut t = e.p.tags.clone();
@@ -264,8 +264,7 @@ impl App {
     }
 
     fn playlist_menu(&mut self, r: &Response, e: &Entry) {
-        let p = pal();
-        let frame = Frame::new().fill(p.paper).stroke(Stroke::new(2.0, p.ink));
+        let frame = look::menu();
         Popup::from_toggle_button_response(r).frame(frame).gap(4.0).width(230.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_width(230.0);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -450,7 +449,7 @@ impl App {
                     match piece {
                         Piece::Line => {
                             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
-                            ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, pal().soft));
+                            ui.painter().hline(line.x_range(), line.center().y, if look() == look::Look::Slab { Stroke::new(1.0, pal().soft) } else { look::edge() });
                         }
                         Piece::Text(t) => _ = text(ui, &t, 12.0, pal().soft),
                         Piece::Link(t, url) => link(ui, &t, &url),
@@ -521,7 +520,7 @@ pub fn flat_bb(s: &str) -> String {
 /// A switch with words next to it. The words can be clicked too.
 pub fn switch(ui: &mut Ui, on: &mut bool, words: &str) -> bool {
     let p = pal();
-    let g = plain(ui.painter(), words, font(13.0), p.ink, ui.available_width() - 62.0, usize::MAX);
+    let g = plain(ui.painter(), &recased(words, look()), font(13.0), p.ink, ui.available_width() - 62.0, usize::MAX);
     let high = g.size().y.max(24.0);
     let before = *on;
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::click());
@@ -529,7 +528,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, words: &str) -> bool {
     if r.clicked() {
         *on = !*on;
     }
-    let spot = Rect::from_center_size(pos2(rect.max.x - 24.0, rect.center().y), vec2(46.0, 24.0));
+    let spot = Rect::from_center_size(pos2(rect.max.x - if look() == look::Look::Slab { 24.0 } else { 23.0 }, rect.center().y), vec2(46.0, 24.0));
     ui.scope_builder(UiBuilder::new().max_rect(spot), |ui| toggle(ui, on, words));
     r.on_hover_cursor(CursorIcon::PointingHand);
     *on != before
@@ -538,10 +537,20 @@ pub fn switch(ui: &mut Ui, on: &mut bool, words: &str) -> bool {
 /// Underlined words that open a web page.
 pub fn link(ui: &mut Ui, words: &str, url: &str) {
     let p = pal();
-    let g = plain(ui.painter(), words, font(12.0), Color32::PLACEHOLDER, ui.available_width(), 3);
+    let g = plain(ui.painter(), &recased(words, look()), font(12.0), Color32::PLACEHOLDER, ui.available_width(), 3);
     let (rect, r) = ui.allocate_exact_size(g.size(), Sense::click());
     r.widget_info(|| WidgetInfo::labeled(Role::Link, true, words));
     let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.2, EASE);
+    if look() == look::Look::Minimal {
+        ui.painter().galley(rect.min, g, p.deep);
+        ui.painter().hline(rect.x_range(), rect.max.y - 1.0, Stroke::new(1.0, p.deep.gamma_multiply(h)));
+        ring(ui, rect, &r);
+        if r.clicked() {
+            open_link(direct(url));
+        }
+        r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(url);
+        return;
+    }
     ui.painter().galley(rect.min, g, mix(p.ink, p.deep, h));
     ui.painter().hline(rect.x_range(), rect.max.y, Stroke::new(1.0, p.soft));
     if h > 0.0 {
@@ -554,16 +563,26 @@ pub fn link(ui: &mut Ui, words: &str, url: &str) {
     r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(url);
 }
 
+/// What a large picture stands on, in the Slab style with a block behind it.
+pub fn stand(ui: &Ui, rect: Rect, block: f32, back: Color32) {
+    if look() == look::Look::Slab {
+        ui.painter().rect_filled(rect.translate(Vec2::splat(block)), 0.0, pal().accent);
+    }
+    ui.painter().rect_filled(rect, look::corner(rect), back);
+}
+
 /// The picture and the name at the top of a panel. Returns whether the panel was closed.
 pub fn poster(ui: &mut Ui, title: &str, picture: impl FnOnce(&Context, &Painter, Rect)) -> bool {
     let p = pal();
     let wide = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(wide, wide * 0.75), Sense::hover());
-    ui.painter().rect_filled(rect.translate(Vec2::splat(5.0)), 0.0, p.accent);
-    ui.painter().rect_filled(rect, 0.0, p.surface);
+    stand(ui, rect, 5.0, p.surface);
     picture(ui.ctx(), ui.painter(), rect);
-    ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, p.ink), StrokeKind::Inside);
+    rim(ui.painter(), rect, 0.0, 0.0);
     let spot = Rect::from_min_size(rect.right_top() + vec2(-38.0, 8.0), Vec2::splat(28.0));
+    if look() == look::Look::Minimal {
+        look::pill(ui.painter(), spot, p.paper, Stroke::NONE);
+    }
     let close = ui.place(spot, Push::icon(CLOSE).small());
     close.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close"));
     ui.add_space(6.0);

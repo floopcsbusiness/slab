@@ -2,6 +2,7 @@
 use super::installed::working;
 use super::kit::*;
 use super::options::transitions;
+use super::look::{self, Look};
 use super::*;
 use crate::settings::{Change, Item, Playlist, Profile};
 
@@ -43,7 +44,7 @@ impl App {
             ScrollArea::vertical().auto_shrink(false).id_salt("lists").show(ui, |ui| self.lists(ui));
         });
         let r = left.response.rect;
-        ui.painter().vline(r.max.x - 1.0, r.y_range(), Stroke::new(2.0, p.ink));
+        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::edge());
         let at = self.playlists.chosen.as_ref().and_then(|n| self.set.playlists.iter().position(|l| l.name == *n));
         CentralPanel::no_frame().show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 26, right: 12, top: 18, bottom: 0 }).show(ui, |ui| match at {
@@ -203,7 +204,7 @@ impl App {
         let (mut gone, mut moved) = (None, None);
         ScrollArea::vertical().auto_shrink(false).id_salt(("items", i)).show(ui, |ui| {
             ui.set_height((list.items.len() as f32 / n).ceil() * (high + gap) + 20.0);
-            let top = ui.max_rect().min + vec2(6.0, 8.0);
+            let top = ui.max_rect().min + vec2(if look() == Look::Slab { 6.0 } else { 0.0 }, 8.0);
             let mut order: Vec<usize> = (0..list.items.len()).collect();
             // The dragged one is drawn last, above the others.
             order.sort_by_key(|k| self.playlists.held.is_some_and(|h| h.0 == *k));
@@ -233,21 +234,34 @@ impl App {
                     moved = Some((k, ((line * n + col) as usize).min(list.items.len() - 1), r.drag_stopped()));
                 }
                 let held = held.is_some();
-                let (face, up) = lift(ui, rect, &r, if held { 0.0 } else { 4.0 });
+                let slab = look() == Look::Slab;
+                let (face, up) = match look() {
+                    Look::Minimal => grow(ui, Rect::from_min_size(rect.min, Vec2::splat(rect.width())), &r),
+                    _ => lift(ui, rect, &r, if held { 0.0 } else { 4.0 }),
+                };
                 let paint = ui.painter().clone();
-                paint.rect_filled(face, 0.0, p.surface);
                 let image = Rect::from_min_size(face.min, vec2(face.width(), face.width()));
+                if slab {
+                    paint.rect_filled(face, 0.0, p.surface);
+                } else {
+                    paint.rect_filled(image, look::corner(image), p.surface);
+                }
                 match &e {
                     Some(e) => self.picture(ui.ctx(), &paint, id, image, e, false),
                     None => icon(&paint, image.center(), 40.0, EYE_OFF, p.soft),
                 }
                 let line = mix(p.ink, p.accent, up.max(held as u8 as f32));
-                paint.hline(face.x_range(), image.max.y, Stroke::new(2.0, line));
-                paint.rect_stroke(face, 0.0, Stroke::new(2.0, line), StrokeKind::Inside);
-                let g = caps(&paint, &title, font(11.0), p.ink, face.width() - 16.0, 1);
-                paint.galley(pos2(face.min.x + 8.0, image.max.y + 7.0), g, p.ink);
+                let side = if slab { 8.0 } else { 2.0 };
+                if slab {
+                    paint.hline(face.x_range(), image.max.y, Stroke::new(2.0, line));
+                    paint.rect_stroke(face, 0.0, Stroke::new(2.0, line), StrokeKind::Inside);
+                } else {
+                    rim(&paint, image, up, held as u8 as f32);
+                }
+                let g = caps(&paint, &title, font(11.0), p.ink, rect.width() - side * 2.0, 1);
+                paint.galley(pos2(if slab { face.min.x } else { rect.min.x } + side, if slab { image.max.y } else { rect.min.y + rect.width() } + 7.0), g, p.ink);
                 super::installed::tag(&paint, image.min + vec2(7.0, 7.0), &(k + 1).to_string(), p.ink, p.paper);
-                let under = Rect::from_min_size(pos2(face.min.x + 8.0, image.max.y + 27.0), vec2(face.width() - 16.0, 32.0));
+                let under = if slab { Rect::from_min_size(pos2(face.min.x + 8.0, image.max.y + 27.0), vec2(face.width() - 16.0, 32.0)) } else { Rect::from_min_size(rect.min + vec2(0.0, rect.width() + 27.0), vec2(rect.width(), 32.0)) };
                 if timed {
                     let key = id.with("time");
                     let now = format!("{:02}:{:02}", item.at / 60, item.at % 60);
@@ -327,17 +341,13 @@ impl App {
                     let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     let count = self.set.playlists[i].items.iter().filter(|x| x.folder == e.key).count();
                     r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, count > 0, &e.p.title));
-                    let (face, up) = lift(ui, rect, &r, 3.0);
+                    let (face, up) = if look() == Look::Minimal { grow(ui, rect, &r) } else { lift(ui, rect, &r, 3.0) };
                     let paint = ui.painter().clone();
-                    paint.rect_filled(face, 0.0, p.surface);
+                    paint.rect_filled(face, look::corner(face), p.surface);
                     self.picture(ui.ctx(), &paint, id, face, e, false);
                     let on = follow(ui.ctx(), id.with("on"), (count > 0) as u8 as f32, 0.2, LIFT);
-                    paint.rect_stroke(face, 0.0, Stroke::new(2.0 + 2.0 * on, mix(p.ink, p.accent, up.max(on))), StrokeKind::Inside);
-                    let spot = Rect::from_center_size(face.right_top() + vec2(-18.0, 18.0), Vec2::splat(24.0 * on));
-                    if on > 0.0 {
-                        paint.rect_filled(spot, 0.0, p.accent);
-                    }
-                    morph(&paint.with_clip_rect(spot.intersect(paint.clip_rect())), id.with("check"), spot.center(), 13.0, if count > 0 { CHECK } else { EMPTY }, p.on, false);
+                    rim(&paint, face, up, on);
+                    picked_mark(&paint, id, face, count > 0);
                     if r.clicked() {
                         let items = &mut self.set.playlists[i].items;
                         if count > 0 { items.retain(|x| x.folder != e.key) } else { items.push(Item { folder: e.key.clone(), at: 0 }) }

@@ -89,7 +89,7 @@ fn styled(look: Look, dark: bool) -> Option<Palette> {
     let three = |paper, ink, accent| palette(hex(paper), hex(ink), hex(accent));
     match look {
         Look::Slab => None,
-        Look::Minimal if dark => Some(three(0x1C1C1E, 0xF5F5F7, 0x0A84FF)),
+        Look::Minimal if dark => Some(three(0x1C1C1E, 0xF5F5F7, 0x0A78F0)),
         Look::Minimal => Some(three(0xF5F5F7, 0x1D1D1F, 0x0071E3)),
         Look::Terminal => Some(three(0x050805, 0x63F28A, 0x63F28A)),
     }
@@ -310,12 +310,8 @@ fn tile(ui: &mut Ui, i: usize, name: &str, t: &Palette, on: bool, own: bool, wid
     let g = caps(paint, name, medium(11.5), t.ink, wide - if own { 52.0 } else { 26.0 }, 1);
     paint.galley(pos2(face.min.x + 13.0, face.max.y - 14.0 - g.size().y), g, t.ink);
     paint.hline(face.min.x + 13.0..=face.min.x + wide * 0.6, face.max.y - 11.0, Stroke::new(2.0, t.soft));
-    paint.rect_stroke(face, 0.0, Stroke::new(2.0 + 2.0 * k, mix(p.ink, p.accent, up.max(k))), StrokeKind::Inside);
-    let spot = Rect::from_center_size(face.right_top() + vec2(-18.0, 18.0), Vec2::splat(24.0 * k));
-    if k > 0.0 {
-        paint.rect_filled(spot, 0.0, p.accent);
-    }
-    morph(&paint.with_clip_rect(spot.intersect(paint.clip_rect())), id.with(("check", name)), spot.center(), 13.0, if on { CHECK } else { EMPTY }, p.on, false);
+    rim(paint, face, up, k);
+    picked_mark(paint, id, face, on);
     ring(ui, rect, &r);
     let mut pencil = false;
     if own {

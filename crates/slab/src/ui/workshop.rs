@@ -202,7 +202,7 @@ impl App {
             });
         });
         let r = left.response.rect;
-        ui.painter().vline(r.max.x - 1.0, r.y_range(), Stroke::new(2.0, p.ink));
+        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::edge());
         let open = self.workshop.pick.clone();
         drawer(ui, "item", open.is_some(), |ui| {
             if let Some(i) = open {
@@ -377,7 +377,14 @@ impl App {
                 let share = done as f32 / all.max(1) as f32;
                 tag(&paint, image.left_top() + vec2(8.0, 8.0), &format!("{:.0}%", share * 100.0), p.accent, p.on);
                 let bar = Rect::from_min_max(pos2(image.min.x, image.max.y - 6.0), pos2(image.min.x + image.width() * share, image.max.y));
-                paint.rect_filled(bar, 0.0, p.accent);
+                if look() == look::Look::Minimal {
+                    // Inside of the round corners.
+                    let track = Rect::from_min_max(pos2(image.min.x + 10.0, image.max.y - 9.0), pos2(image.max.x - 10.0, image.max.y - 5.0));
+                    look::pill(&paint, track, Color32::from_black_alpha(140), Stroke::NONE);
+                    look::pill(&paint, super::kit::part(track, share), p.accent, Stroke::NONE);
+                } else {
+                    paint.rect_filled(bar, 0.0, p.accent);
+                }
             }
         }
         if r.clicked() {
@@ -398,7 +405,7 @@ impl App {
                     }
                     let kind = KINDS.iter().chain(&[PRESET]).rev().find(|k| i.tags.iter().any(|t| t == *k)).unwrap_or(&"Wallpaper");
                     let size = if i.size > 0 { format!("  /  {}", bytes(i.size)) } else { String::new() };
-                    text(ui, &format!("{}{size}  /  {}", kind.to_uppercase(), date(i.updated)), 11.5, p.soft);
+                    text(ui, &format!("{}{size}  /  {}", cased(kind), date(i.updated)), 11.5, p.soft);
                     text(ui, &format!("{} SUBSCRIBERS  /  {:.0}% OF {} LIKE IT", commas(i.subscribers), i.score * 100.0, commas(i.votes as u64)), 11.5, p.soft);
                     let name = self.workshop.names.get(&i.author).cloned();
                     ui.horizontal(|ui| {

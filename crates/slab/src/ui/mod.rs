@@ -12,6 +12,7 @@ mod options;
 mod paint;
 mod playlists;
 mod search;
+mod smooth;
 mod start;
 mod steam;
 mod switcher;
@@ -29,6 +30,7 @@ use engine::gfx::{Gpu, Target};
 use formats::Result;
 use kit::*;
 use library::{Job, Library, Pictures};
+use look::Look;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -342,17 +344,20 @@ impl App {
             });
         });
         let line = r.response.rect;
-        ui.painter().hline(line.x_range(), line.max.y - 1.0, Stroke::new(2.0, p.ink));
+        ui.painter().hline(line.x_range(), line.max.y - 1.0, look::edge());
     }
 
     /// Controls that are always there, from right to left.
     fn playback(&mut self, ui: &mut Ui) {
         let dark = self.dark();
         // It would change nothing that can be seen while a theme is being made.
-        if ui.add_enabled_ui(self.trying().is_none(), |ui| theme_switch(ui, dark)).inner.clicked() {
-            self.set.general.theme = if dark { "light" } else { "dark" }.into();
+        // Terminal is only dark.
+        if self.look() != Look::Terminal {
+            if ui.add_enabled_ui(self.trying().is_none(), |ui| theme_switch(ui, dark)).inner.clicked() {
+                self.set.general.theme = if dark { "light" } else { "dark" }.into();
+            }
+            ui.add_space(6.0);
         }
-        ui.add_space(6.0);
         let s = &self.link.state;
         let (paused, stopped) = (s.paused, s.stopped);
         let list = self.area().or(Some(settings::ALL.into())).and_then(|a| self.set.screens.get(&a)).is_some_and(|s| !s.playlist.is_empty());
@@ -390,7 +395,7 @@ impl App {
         let Some(q) = self.question.clone() else { return };
         let mut done = None;
         let open = dialog(ctx, "question", 420.0, |ui| {
-            text(ui, &q.title.to_uppercase(), 18.0, pal().ink);
+            text(ui, &if look() == Look::Slab { q.title.to_uppercase() } else { q.title.clone() }, 18.0, pal().ink);
             ui.add_space(4.0);
             text(ui, &q.text, 13.0, pal().soft);
             ui.add_space(14.0);
@@ -419,11 +424,33 @@ impl App {
         for n in &self.notes {
             let id = Id::unique(("note", &n.text));
             let t = appear(ctx, id, 0.0, 0.4, LIFT) * ((n.until - now) as f32 / 0.25).min(1.0);
-            let r = Area::new(id).anchor(Align2::RIGHT_BOTTOM, vec2(-22.0 + 40.0 * (1.0 - t), y)).order(Order::Tooltip).interactable(false).show(ctx, |ui| {
+            let r = Area::new(id).anchor(Align2::RIGHT_BOTTOM, vec2(-22.0 + if look() == Look::Terminal { 0.0 } else { 40.0 * (1.0 - t) }, y)).order(Order::Tooltip).interactable(false).show(ctx, |ui| {
                 ui.multiply_opacity(t);
-                let g = plain(ui.painter(), &n.text, font(13.0), p.ink, 380.0, 6);
-                let (rect, r) = ui.allocate_exact_size(g.size() + vec2(28.0, 22.0), Sense::hover());
+                let words = if look() == Look::Terminal { format!("{} {}", if n.bad { "!" } else { ">" }, n.text.to_lowercase()) } else { n.text.clone() };
+                let left = if look() == Look::Minimal { 30.0 } else { 0.0 };
+                let g = plain(ui.painter(), &words, font(13.0), p.ink, 380.0, 6);
+                let (rect, r) = ui.allocate_exact_size(g.size() + vec2(28.0 + left, 22.0), Sense::hover());
                 r.widget_info(|| WidgetInfo::labeled(Role::Label, true, &n.text));
+                if look() == Look::Minimal {
+                    let round = 16.0;
+                    ui.painter().add(look::shadow(18.0).as_shape(rect, round));
+                    ui.painter().rect(rect, round, look::raised(), look::edge(), StrokeKind::Inside);
+                    let at = pos2(rect.min.x + 23.0, rect.center().y);
+                    ui.painter().circle_filled(at, 9.0, if n.bad { hex(0xE5383B) } else { p.accent });
+                    icon(ui.painter(), at, 7.5, if n.bad { CLOSE } else { CHECK }, if n.bad { Color32::WHITE } else { p.on });
+                    return ui.painter().galley(rect.min + vec2(14.0 + left - 4.0, 11.0), g, p.ink);
+                }
+                if look() == Look::Terminal {
+                    // Written out from the left.
+                    let paint = ui.painter().with_clip_rect(part(rect, t).intersect(ui.clip_rect()));
+                    if n.bad {
+                        paint.rect_filled(rect, 0.0, p.accent);
+                    } else {
+                        paint.rect(rect, 0.0, p.paper, Stroke::new(1.0, p.ink), StrokeKind::Inside);
+                    }
+                    let word = if n.bad { p.on } else { p.ink };
+                    return paint.galley_with_override_text_color(rect.min + vec2(14.0, 11.0), g, word);
+                }
                 ui.painter().rect_filled(rect.translate(Vec2::splat(4.0)), 0.0, if n.bad { p.accent } else { p.ink });
                 ui.painter().rect(rect, 0.0, p.paper, Stroke::new(2.0, if n.bad { p.accent } else { p.ink }), StrokeKind::Inside);
                 ui.painter().galley(rect.min + vec2(14.0, 11.0), g, p.ink);
@@ -446,6 +473,28 @@ fn logo(ui: &mut Ui) {
     let (rect, r) = ui.allocate_exact_size(vec2(34.0 + g.size().x, 34.0), Sense::hover());
     let up = follow(ui.ctx(), r.id.with("up"), r.hovered() as u8 as f32, 0.35, SPRING);
     let block = Rect::from_min_size(pos2(rect.min.x, rect.center().y - 9.0), Vec2::splat(18.0));
+    if look() != Look::Slab {
+        let middle = rect.center().y - g.size().y / 2.0;
+        if look() == Look::Minimal {
+            let block = block.expand(1.0 + 1.5 * up);
+            look::gliding(ui.painter(), block, block.width() * 0.3, p.accent, Stroke::NONE);
+            let g = plain(ui.painter(), "SLAB", medium(20.0), p.ink, 200.0, 1);
+            ui.painter().galley(pos2(rect.min.x + 30.0, rect.center().y - g.size().y / 2.0), g, p.ink);
+        } else {
+            // A prompt. The cursor behind the name comes with the pointer.
+            let sign = plain(ui.painter(), ">", medium(25.0), p.ink, 40.0, 1);
+            ui.painter().galley(pos2(rect.min.x, middle), sign, p.ink);
+            let end = rect.min.x + 22.0 + g.size().x;
+            ui.painter().galley(pos2(rect.min.x + 22.0, middle), g, p.ink);
+            if r.hovered() {
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+                if ui.ctx().time() % 1.0 < 0.5 {
+                    ui.painter().rect_filled(Rect::from_min_size(pos2(end, rect.center().y - 10.0), vec2(12.0, 20.0)), 0.0, p.ink);
+                }
+            }
+        }
+        return;
+    }
     ui.painter().rect_filled(block.translate(Vec2::splat(4.0)), 0.0, p.accent);
     ui.painter().rect_filled(block.translate(Vec2::splat(-3.0 * up)), 0.0, p.ink);
     ui.painter().galley(pos2(rect.min.x + 34.0, rect.center().y - g.size().y / 2.0), g, p.ink);
@@ -636,8 +685,11 @@ impl Main {
             app.pick = Some(s.folder.clone()).filter(|f| !f.is_empty());
         }
         app.system_dark = window.theme() != Some(winit::window::Theme::Light);
-        let corners = if app.look() == look::Look::Minimal { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
-        let _ = unsafe { DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4) };
+        if glass {
+            // Windows would draw a line and a shadow around the see-through part.
+            attribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND.0 as u32);
+            attribute(handle, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+        }
         Ok(Shell { window, gpu, chain, glass: over, back: None, painter, input, app, painted: None })
     }
 }
@@ -664,7 +716,9 @@ impl Shell {
         out.platform_output.accesskit_update.iter().for_each(drive::see);
         self.input.handle_platform_output_with_event_loop(&self.window, el, out.platform_output);
         let mut drawn = out.shapes;
-        look::restyle(&mut drawn, kit::look(), &pal(), ctx.content_rect(), self.glass.is_none());
+        if look() == Look::Terminal && self.glass.is_none() {
+            look::scanlines(&mut drawn, ctx.content_rect());
+        }
         let shapes = ctx.tessellate(drawn, out.pixels_per_point);
         if self.back.is_none() {
             let t: ID3D11Texture2D = unsafe { self.chain.GetBuffer(0) }.map_err(|e| e.to_string())?;
@@ -680,7 +734,6 @@ impl Shell {
         self.painter.draw(back, &shapes, out.textures_delta, out.pixels_per_point)?;
         if self.painted != Some(p) {
             self.painted = Some(p);
-            // Windows would draw a line around the see-through part.
             if self.glass.is_none() {
                 title_bar(hwnd(&self.window));
             }
@@ -744,13 +797,20 @@ fn covered(own: HWND) -> bool {
     }
 }
 
-/// The title bar gets the colours of the rest.
+fn attribute(h: HWND, what: DWMWINDOWATTRIBUTE, v: u32) {
+    let _ = unsafe { DwmSetWindowAttribute(h, what, (&raw const v).cast(), 4) };
+}
+
+/// The title bar gets the colours of the rest, and the window the corners of the style.
 fn title_bar(h: HWND) {
     let p = pal();
     let rgb = |c: Color32| u32::from_le_bytes([c.r(), c.g(), c.b(), 0]);
-    for (what, v) in [(DWMWA_CAPTION_COLOR, rgb(p.paper)), (DWMWA_TEXT_COLOR, rgb(p.ink)), (DWMWA_BORDER_COLOR, rgb(p.ink)), (DWMWA_USE_IMMERSIVE_DARK_MODE, is_dark(p.paper) as u32)] {
-        let _ = unsafe { DwmSetWindowAttribute(h, what, (&raw const v).cast(), 4) };
-    }
+    let corners = if look() == Look::Minimal { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+    attribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, corners.0 as u32);
+    attribute(h, DWMWA_CAPTION_COLOR, rgb(p.paper));
+    attribute(h, DWMWA_TEXT_COLOR, rgb(p.ink));
+    attribute(h, DWMWA_BORDER_COLOR, rgb(look::edge().color));
+    attribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, is_dark(p.paper) as u32);
 }
 
 impl ApplicationHandler<Wake> for Main {
