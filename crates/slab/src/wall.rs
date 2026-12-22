@@ -13,7 +13,7 @@ use engine::world::{Input, Storage};
 use formats::Result;
 use formats::json::{self, Map, Value};
 use formats::project::{Kind, Project};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -119,6 +119,8 @@ pub enum News {
     Failed(String),
     /// Something went wrong without stopping the wallpaper.
     Problem(String),
+    /// The user clicked something that opens a program, file or address they chose themselves.
+    Open(String),
     /// Its window was closed.
     Closed,
 }
@@ -255,6 +257,8 @@ struct Player<'a> {
     /// Redraw even if the content did not change.
     dirty: bool,
     swept: Instant,
+    /// Problems that were already reported.
+    said: HashSet<String>,
 }
 
 fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result<()> {
@@ -386,6 +390,7 @@ impl<'a> Player<'a> {
             shown: false,
             dirty: true,
             swept: Instant::now(),
+            said: HashSet::new(),
         };
         p.fit()?;
         if let Content::Video(v) = &p.content {
@@ -525,7 +530,16 @@ impl<'a> Player<'a> {
                 }
                 s.play(self.sound.as_ref(), volume.clamp(0.0, 1.0));
                 for text in s.problems() {
-                    (self.report)(News::Problem(text));
+                    // Some wallpapers complain with every frame. Once is enough.
+                    if self.said.len() < 40 && self.said.insert(text.clone()) {
+                        (self.report)(News::Problem(text));
+                    }
+                }
+                // Only what the user picked: a wallpaper's own suggestion could be any program.
+                for name in std::mem::take(&mut s.world.borrow_mut().opens) {
+                    if let Some(v) = self.user.get(&name).and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
+                        (self.report)(News::Open(v.into()));
+                    }
                 }
                 self.stored.save(&mut s.world.borrow_mut().storage, false);
                 s.renderer.changed

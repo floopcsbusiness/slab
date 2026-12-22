@@ -11,7 +11,7 @@ use formats::source::Source;
 use formats::tex::Format;
 use formats::Result;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -206,8 +206,14 @@ impl Renderer {
         if let Some(t) = self.picked.get(path) {
             return t.clone();
         }
-        let bytes = self.files.read(path).or_else(|| std::fs::read(path).ok());
-        let t = bytes.and_then(|b| if b.starts_with(b"TEXV") { self.gpu.load_tex(&b).ok() } else { self.gpu.load_image(&b).ok() }).map(Rc::new);
+        let film = Path::new(path).extension().is_some_and(|e| ["mp4", "webm", "m4v", "mov", "wmv", "avi"].iter().any(|v| e.eq_ignore_ascii_case(v)));
+        let t = if film {
+            self.gpu.load_film(Path::new(path)).map_err(|e| self.problem(format!("{path}: {e}"))).ok()
+        } else {
+            let bytes = self.files.read(path).or_else(|| std::fs::read(path).ok());
+            bytes.and_then(|b| if b.starts_with(b"TEXV") { self.gpu.load_tex(&b).ok() } else { self.gpu.load_image(&b).ok() })
+        };
+        let t = t.map(Rc::new);
         self.picked.insert(path.into(), t.clone());
         t
     }
@@ -403,6 +409,12 @@ impl Renderer {
 
     /// Runs the videos on visible layers the way scripts ask for, and tells scripts how far they are.
     fn roll(&mut self, world: &World) {
+        for t in self.picked.values().flatten() {
+            if let Some(v) = &t.video {
+                v.play(world.pace > 0.0);
+                self.changed |= v.update(&self.gpu).unwrap_or(false);
+            }
+        }
         for f in &mut self.films {
             let Some(v) = &f.texture.video else { continue };
             let shown = f.layers.iter().filter_map(|i| world.objects.get(*i)).filter(|o| o.alive);
@@ -442,12 +454,16 @@ impl Renderer {
 
     /// Whether anything runs on real time instead of the time steps it is given.
     pub fn films(&self) -> bool {
-        !self.films.is_empty()
+        !self.films.is_empty() || self.picked_films().next().is_some()
+    }
+
+    fn picked_films(&self) -> impl Iterator<Item = &crate::video::Video> {
+        self.picked.values().flatten().filter_map(|t| t.video.as_ref())
     }
 
     /// Stops videos until the next frame is drawn.
     pub fn hold(&self) {
-        self.films.iter().filter_map(|f| f.texture.video.as_ref()).for_each(|v| v.play(false));
+        self.films.iter().filter_map(|f| f.texture.video.as_ref()).chain(self.picked_films()).for_each(|v| v.play(false));
     }
 
     /// Whether the last frame used the levels of what the computer plays.

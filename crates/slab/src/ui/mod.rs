@@ -9,6 +9,7 @@ mod library;
 mod options;
 mod paint;
 mod playlists;
+mod start;
 mod steam;
 mod web;
 mod workshop;
@@ -115,6 +116,8 @@ pub struct App {
     files: (Sender<(Chosen, PathBuf)>, Receiver<(Chosen, PathBuf)>),
     system_dark: bool,
     motion: bool,
+    /// The user does not mind Wallpaper Engine running too.
+    both_fine: bool,
     window: HWND,
     pub installed: installed::State,
     pub details: details::State,
@@ -145,6 +148,7 @@ impl App {
             files: channel(),
             system_dark: true,
             motion: on.as_bool(),
+            both_fine: false,
             window,
             installed: Default::default(),
             details: Default::default(),
@@ -254,6 +258,7 @@ impl App {
         }
         self.hear_steam();
         self.header(ui);
+        self.both(ui);
         let page = self.page;
         CentralPanel::no_frame().show(ui, |ui| match page {
             Page::Workshop => self.workshop_page(ui),
@@ -261,6 +266,7 @@ impl App {
             Page::Settings => self.options_page(ui),
             _ => self.installed_page(ui),
         });
+        self.welcome(&ctx);
         self.questions(&ctx);
         self.show_notes(&ctx);
         if self.set != self.told {

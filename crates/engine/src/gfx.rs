@@ -548,6 +548,21 @@ impl Gpu {
         })
     }
 
+    /// Opens a video file as a picture that moves. Waits for its first frame, which tells the size.
+    pub fn load_film(&self, path: &std::path::Path) -> Result<Texture> {
+        let video = Video::open(self, From::File(path), false)?;
+        video.play(true);
+        let since = std::time::Instant::now();
+        while !video.update(self)? {
+            if since.elapsed().as_secs() > 5 {
+                return Err("the video does not start".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (srv, size) = video.target().map(|t| (t.srv.clone(), [t.w as f32, t.h as f32, t.w as f32, t.h as f32])).ok_or("no picture")?;
+        Ok(Texture { srv, size, sampling: Sampling { clamp: true, ..Default::default() }, format: Format::Rgba8, channels: 0, mips: 1, sheet: None, video: Some(video), bytes: 0 })
+    }
+
     pub fn solid(&self, rgba: [u8; 4]) -> Result<Texture> {
         let srv = self.texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, &[(&rgba, 4)])?;
         Ok(Texture { srv, size: [1.0; 4], sampling: Sampling::default(), format: Format::Rgba8, channels: 0, mips: 1, sheet: None, video: None, bytes: 4 })

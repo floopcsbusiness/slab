@@ -6,6 +6,7 @@ mod host;
 mod hotkeys;
 mod install;
 mod music;
+mod original;
 mod rules;
 mod saver;
 mod screens;

@@ -15,7 +15,7 @@ use formats::project::Project;
 use formats::steam::Library;
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -242,6 +242,8 @@ impl Host {
             quit: false,
         };
         h.bind_hotkeys();
+        // Also after an update, or when something else removed the entry.
+        autostart::set(h.settings.general.autostart);
         if h.settings.general.hide_icons {
             h.icons(true);
         }
@@ -736,6 +738,9 @@ impl Host {
     }
 
     fn hear(&mut self, id: u64, n: News) {
+        if let News::Open(what) = &n {
+            return crate::ui::open_outside(what);
+        }
         if let Some(k) = self.framed.iter().position(|p| p.wall.id == id) {
             match n {
                 News::Ready { music } => {
@@ -949,14 +954,6 @@ fn saver_running() -> bool {
     let mut on = windows::core::BOOL(0);
     let _ = unsafe { SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, Some((&raw mut on).cast()), Default::default()) };
     on.as_bool()
-}
-
-/// Every folder that holds wallpapers.
-pub fn roots(settings: &Settings, library: &Library) -> Vec<PathBuf> {
-    let mut all = library.wallpaper_roots();
-    all.push(settings::home().join("wallpapers"));
-    all.extend(settings.general.folders.iter().map(PathBuf::from));
-    all
 }
 
 #[cfg(test)]
