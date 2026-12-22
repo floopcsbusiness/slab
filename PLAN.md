@@ -2,7 +2,7 @@
 
 An original wallpaper player for Windows, in Rust, that plays the Wallpaper Engine (WE) library already on this PC. It has its own name, interface, icons and code. No WE code or files are copied: SLAB reads the installed WE folder in place, so WE has to stay installed in Steam. It does not have to run.
 
-Status: **built, version 1.3.0** (December 2026).
+Status: **built, version 1.4.0** (December 2026).
 
 ## What it does
 
