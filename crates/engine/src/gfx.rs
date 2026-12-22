@@ -43,6 +43,8 @@ pub struct Sampling {
     pub point: bool,
     pub clamp: bool,
     pub border: bool,
+    /// Ignore smaller versions of the picture, which keeps shrunken layers crisp.
+    pub top: bool,
 }
 
 pub struct Texture {
@@ -98,7 +100,9 @@ pub struct Gpu {
     rasters: RefCell<HashMap<(bool, bool), ID3D11RasterizerState>>,
     depths: RefCell<HashMap<(bool, bool), ID3D11DepthStencilState>>,
     samplers: RefCell<HashMap<Sampling, ID3D11SamplerState>>,
-    pool: RefCell<HashMap<(u32, u32, i32), Vec<Rc<Target>>>>,
+    /// Free scratch targets and when they were last used.
+    pool: RefCell<HashMap<(u32, u32, i32), Vec<(Rc<Target>, u64)>>>,
+    tick: Cell<u64>,
     /// Bytes of textures and targets created and still alive is not tracked; this counts uploads for reports.
     pub uploaded: Cell<usize>,
 }
@@ -143,6 +147,7 @@ impl Gpu {
             depths: Default::default(),
             samplers: Default::default(),
             pool: Default::default(),
+            tick: Cell::new(0),
             uploaded: Cell::new(0),
         })
     }
@@ -229,6 +234,26 @@ impl Gpu {
         }
     }
 
+    pub fn depth_target(&self, w: u32, h: u32) -> Result<ID3D11DepthStencilView> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w.max(1),
+            Height: h.max(1),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_D32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_DEPTH_STENCIL.0 as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let (mut t, mut v) = (None, None);
+            dx!("create depth buffer", self.dev.CreateTexture2D(&desc, None, Some(&mut t)))?;
+            dx!("create depth view", self.dev.CreateDepthStencilView(&t.unwrap(), None, Some(&mut v)))?;
+            Ok(v.unwrap())
+        }
+    }
+
     pub fn wrap_target(&self, tex: ID3D11Texture2D, mips: bool) -> Result<Target> {
         unsafe {
             let mut d = Default::default();
@@ -242,14 +267,26 @@ impl Gpu {
     /// Borrows a scratch target; give it back with `release` so other layers can reuse the memory.
     pub fn acquire(&self, w: u32, h: u32, format: DXGI_FORMAT) -> Result<Rc<Target>> {
         if let Some(t) = self.pool.borrow_mut().get_mut(&(w, h, format.0)).and_then(Vec::pop) {
-            return Ok(t);
+            return Ok(t.0);
         }
         Ok(Rc::new(self.target(w, h, format, false)?))
     }
 
     pub fn release(&self, t: Rc<Target>) {
         if Rc::strong_count(&t) == 1 {
-            self.pool.borrow_mut().entry((t.w, t.h, t.format.0)).or_default().push(t);
+            self.pool.borrow_mut().entry((t.w, t.h, t.format.0)).or_default().push((t, self.tick.get()));
+        }
+    }
+
+    /// Call once per frame: scratch targets nobody needed for a few seconds are freed.
+    pub fn tick(&self) {
+        let now = self.tick.get() + 1;
+        self.tick.set(now);
+        if now % 64 == 0 {
+            self.pool.borrow_mut().retain(|_, v| {
+                v.retain(|(_, used)| now - used < 128);
+                !v.is_empty()
+            });
         }
     }
 
@@ -375,7 +412,7 @@ impl Gpu {
                 AddressW: mode,
                 MaxAnisotropy: 1,
                 ComparisonFunc: D3D11_COMPARISON_LESS_EQUAL,
-                MaxLOD: f32::MAX,
+                MaxLOD: if s.top { 0.0 } else { f32::MAX },
                 ..Default::default()
             };
             let mut o = None;
@@ -396,7 +433,7 @@ impl Gpu {
         unsafe { self.ctx.PSSetShaderResources(0, Some(&[const { None }; 9])) };
     }
 
-    /// Reads a target back as tightly packed RGBA. Used by thumbnails, tests and the lock screen picture.
+    /// Reads a target back as tightly packed RGBA (16-bit floats for HDR targets). Used by thumbnails, tests and the lock screen picture.
     pub fn read(&self, t: &Target) -> Result<Vec<u8>> {
         unsafe {
             let mut d = Default::default();
@@ -409,9 +446,10 @@ impl Gpu {
             self.ctx.CopySubresourceRegion(&s, 0, 0, 0, 0, &t.tex, 0, None);
             let mut m = Default::default();
             dx!("map readback", self.ctx.Map(&s, 0, D3D11_MAP_READ, 0, Some(&mut m)))?;
-            let mut out = Vec::with_capacity((t.w * t.h * 4) as usize);
+            let pixel = if t.format == DXGI_FORMAT_R16G16B16A16_FLOAT { 8 } else { 4 };
+            let mut out = Vec::with_capacity(t.w as usize * t.h as usize * pixel);
             for y in 0..t.h as usize {
-                let row = std::slice::from_raw_parts(m.pData.cast::<u8>().add(y * m.RowPitch as usize), t.w as usize * 4);
+                let row = std::slice::from_raw_parts(m.pData.cast::<u8>().add(y * m.RowPitch as usize), t.w as usize * pixel);
                 if t.format == DXGI_FORMAT_B8G8R8A8_UNORM {
                     out.extend(row.as_chunks::<4>().0.iter().flat_map(|&[b, g, r, a]| [r, g, b, a]));
                 } else {
@@ -464,6 +502,7 @@ impl Gpu {
                 point: t.flags & tex::FLAG_POINT != 0,
                 clamp: t.flags & tex::FLAG_CLAMP != 0,
                 border: t.flags & tex::FLAG_CLAMP_BORDER != 0,
+                top: false,
             },
             format: t.format,
             mips,
@@ -473,9 +512,52 @@ impl Gpu {
         })
     }
 
+    /// Loads an ordinary picture file.
+    pub fn load_image(&self, data: &[u8]) -> Result<Texture> {
+        let (w, h, px) = decode_image(data)?;
+        let (w32, h32) = (w as f32, h as f32);
+        Ok(Texture {
+            srv: self.rgba_mipped(w, h, &px)?,
+            size: [w32, h32, w32, h32],
+            sampling: Sampling { clamp: true, ..Default::default() },
+            format: Format::Rgba8,
+            mips: 32 - w.max(h).leading_zeros(),
+            sheet: None,
+            bytes: 0,
+        })
+    }
+
     pub fn solid(&self, rgba: [u8; 4]) -> Result<Texture> {
         let srv = self.texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, &[(&rgba, 4)])?;
         Ok(Texture { srv, size: [1.0; 4], sampling: Sampling::default(), format: Format::Rgba8, mips: 1, sheet: None, bytes: 4 })
+    }
+}
+
+/// Encodes RGBA pixels as PNG.
+pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let wic: IWICImagingFactory = dx!("image codecs", CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER))?;
+        let stream = SHCreateMemStream(None).ok_or("out of memory")?;
+        let enc = dx!("png encoder", wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()))?;
+        dx!("png encoder", enc.Initialize(&stream, WICBitmapEncoderNoCache))?;
+        let (mut frame, mut options) = (None, None);
+        dx!("png encoder", enc.CreateNewFrame(&mut frame, &mut options))?;
+        let frame = frame.ok_or("png encoder")?;
+        dx!("png encoder", frame.Initialize(options.as_ref()))?;
+        dx!("png encoder", frame.SetSize(w, h))?;
+        let mut format = GUID_WICPixelFormat32bppBGRA;
+        dx!("png encoder", frame.SetPixelFormat(&mut format))?;
+        let bgra: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [b, g, r, a]).collect();
+        dx!("png encoder", frame.WritePixels(h, w * 4, &bgra))?;
+        dx!("png encoder", frame.Commit())?;
+        dx!("png encoder", enc.Commit())?;
+        let mut stat = Default::default();
+        dx!("png encoder", stream.Stat(&mut stat, STATFLAG_NONAME))?;
+        let mut out = vec![0u8; stat.cbSize as usize];
+        dx!("png encoder", stream.Seek(0, STREAM_SEEK_SET, None))?;
+        dx!("png encoder", stream.Read(out.as_mut_ptr().cast(), out.len() as u32, None).ok())?;
+        Ok(out)
     }
 }
 

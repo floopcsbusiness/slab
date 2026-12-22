@@ -8,6 +8,7 @@ use std::rc::Rc;
 use windows::Win32::Graphics::Direct3D11::*;
 
 /// Values that stay the same for a whole frame.
+#[derive(Default)]
 pub struct Frame {
     pub time: f32,
     pub dt: f32,
@@ -128,7 +129,7 @@ enum Sys {
     ViewProj, Ambient, Skylight, Spectrum16(usize), Spectrum32(usize), Spectrum64(usize),
     Model, ModelInv, Mvp, MvpInv, NormalModel, EffectMvp, EffectModel, EffectProj, EffectProjInv,
     Color, Color4, Alpha, Brightness, Texel, TexelHalf, Size(usize), SizeTexel(usize), SheetAxes(usize), SheetOffset(usize), Mips(usize),
-    Bones, BoneAlpha, Var(usize), OrientRight, OrientUp, OrientForward, One,
+    Bones, BoneAlpha, Var(usize), OrientRight, OrientUp, OrientForward,
     LightPosition, LightPremultiplied, LightColorRadius, Lights(crate::lighting::Field),
 }
 
@@ -225,7 +226,7 @@ pub struct Pass {
     pub constants: Vec<Constant>,
     vertex: Block,
     pixel: Block,
-    seen: [u64; SLOTS],
+    seen: [Option<Bound>; SLOTS],
 }
 
 impl Pass {
@@ -258,7 +259,7 @@ impl Pass {
         };
         let vertex = block(&program.vertex)?;
         let pixel = block(&program.pixel)?;
-        Ok(Self { program, blend: Blend::Normal, cull: false, depth: (false, false), constants, vertex, pixel, seen: [0; SLOTS] })
+        Ok(Self { program, blend: Blend::Normal, cull: false, depth: (false, false), constants, vertex, pixel, seen: Default::default() })
     }
 
     /// Changes a material constant; false if this pass has none by that name.
@@ -267,6 +268,11 @@ impl Pass {
         // A single number for a vector constant fills it; a longer value is cut by the shader itself.
         c.value = if v.len() == 1 && c.value.len() > 1 { vec![v[0]; c.value.len()] } else { v.to_vec() };
         true
+    }
+
+    /// What a slot held the last time this pass ran.
+    pub fn last(&self, slot: usize) -> Option<Bound> {
+        self.seen[slot].clone()
     }
 
     /// Fills constant buffers and binds everything. Returns whether anything differs from last time.
@@ -319,8 +325,13 @@ impl Pass {
             block.data = next;
         }
         for &s in self.program.pixel.textures.iter().chain(&self.program.vertex.textures).filter(|s| **s < SLOTS) {
-            let v = textures[s].as_ref().map_or(0, |t| t.version);
-            changed |= std::mem::replace(&mut self.seen[s], v) != v;
+            let same = |a: &Bound, b: &Bound| a.version == b.version && a.srv == b.srv;
+            changed |= match (&self.seen[s], &textures[s]) {
+                (Some(a), Some(b)) => !same(a, b),
+                (None, None) => false,
+                _ => true,
+            };
+            self.seen[s] = textures[s].clone();
         }
         changed
     }
@@ -364,7 +375,7 @@ fn engine_value(s: Sys, f: &Frame, d: &Draw, tex: &[Option<Bound>; SLOTS], out: 
         Sys::Color => out(&color, 3),
         Sys::Color4 => out(&d.color, 4),
         Sys::Alpha => out(&[d.color[3]], 1),
-        Sys::Brightness | Sys::One => out(&[1.0], 1),
+        Sys::Brightness => out(&[1.0], 1),
         Sys::Texel => out(&[1.0 / f.screen[0], 1.0 / f.screen[1]], 2),
         Sys::TexelHalf => out(&[0.5 / f.screen[0], 0.5 / f.screen[1]], 2),
         Sys::Size(i) => out(&size(i), 4),

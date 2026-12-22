@@ -38,6 +38,12 @@ pub fn lerp3(a: V3, b: V3, t: f32) -> V3 {
     [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
 }
 
+impl Default for M4 {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
 impl M4 {
     pub const IDENTITY: Self = Self([1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]);
 

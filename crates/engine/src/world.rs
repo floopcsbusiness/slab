@@ -506,6 +506,29 @@ impl World {
         self.ortho.map_or([0.0; 2], |[w, h]| [w * 0.5, h * 0.5])
     }
 
+    pub fn fov(&self) -> f32 {
+        self.general.num("fov", 50.0)
+    }
+
+    /// Time of day as 0..1.
+    pub fn daytime(&self) -> f32 {
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        (t.wHour as f32 * 3600.0 + t.wMinute as f32 * 60.0 + t.wSecond as f32 + t.wMilliseconds as f32 * 1e-3) / 86400.0
+    }
+
+    /// Camera movement from the scene's shake settings.
+    pub fn shake(&self) -> [f32; 2] {
+        let g = &self.general;
+        if !g.flag("camerashake", false) {
+            return [0.0; 2];
+        }
+        let (amplitude, speed, rough) = (g.num("camerashakeamplitude", 0.5), g.num("camerashakespeed", 3.0), g.num("camerashakeroughness", 1.0));
+        let t = self.time as f32 * speed;
+        let wave = |a: f32, b: f32| (t * a).sin() + rough * 0.5 * (t * b).sin();
+        let unit = self.ortho.map_or(1.0, |s| s[1] / 1080.0) * 10.0 * amplitude;
+        [wave(0.73, 1.91) * unit, wave(0.61, 2.17) * unit]
+    }
+
     /// Scene position under the pointer.
     pub fn cursor(&self) -> V3 {
         let (v, m) = (self.view_size(), self.middle());
