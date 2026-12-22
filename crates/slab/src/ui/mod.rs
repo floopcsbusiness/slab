@@ -171,11 +171,12 @@ impl App {
         }
     }
 
-    /// Shows a short message for a few seconds.
+    /// Shows a short message long enough to read it.
     pub fn say(&mut self, text: impl Into<String>, bad: bool) {
         let text = text.into();
+        let secs = if bad { 8.0 } else { (text.len() as f64 * 0.07).max(3.5) };
         self.notes.retain(|n| n.text != text);
-        self.notes.push(Note { text, until: self.ctx.time() + if bad { 8.0 } else { 3.5 }, bad });
+        self.notes.push(Note { text, until: self.ctx.time() + secs, bad });
     }
 
     pub fn ask(&mut self, a: Ask) {

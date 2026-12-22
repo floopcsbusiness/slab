@@ -3,7 +3,7 @@ use crate::host::Host;
 use crate::wall::Picture;
 use std::path::PathBuf;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
-use windows::Win32::UI::Shell::{DWPOS_FILL, DesktopWallpaper, FOLDERID_Pictures, IDesktopWallpaper, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::Win32::UI::Shell::{DESKTOP_WALLPAPER_POSITION, DWPOS_FILL, DesktopWallpaper, FOLDERID_Pictures, IDesktopWallpaper, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, w};
 
@@ -99,15 +99,25 @@ pub fn changed(host: &Host, area: usize) {
     });
 }
 
+fn text(p: windows::core::PWSTR) -> String {
+    let s = unsafe { p.to_string() }.unwrap_or_default();
+    unsafe { CoTaskMemFree(Some(p.0 as _)) };
+    s
+}
+
 fn set_background(screens: &[String], file: &std::path::Path) -> windows::core::Result<()> {
     unsafe {
         let d: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
-        // Remember the user's own picture the first time.
+        // Remember the user's own pictures the first time: how they are placed, then screen and file by turns.
         let kept = crate::settings::home().join("own-background.txt");
-        if !kept.exists() && let Ok(p) = d.GetWallpaper(windows::core::PCWSTR::null()) {
-            let own = p.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(p.0 as _));
-            let _ = crate::settings::write(&kept, own.as_bytes());
+        if !kept.exists() {
+            let mut own = vec![d.GetPosition().map_or(DWPOS_FILL.0, |p| p.0).to_string()];
+            for id in (0..d.GetMonitorDevicePathCount()?).filter_map(|i| d.GetMonitorDevicePathAt(i).ok()).map(text) {
+                if let Ok(p) = d.GetWallpaper(&HSTRING::from(&id)) {
+                    own.extend([id, text(p)]);
+                }
+            }
+            crate::settings::write(&kept, own.join("\n").as_bytes()).map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e))?;
         }
         d.SetPosition(DWPOS_FILL)?;
         for s in screens {
@@ -117,13 +127,20 @@ fn set_background(screens: &[String], file: &std::path::Path) -> windows::core::
     }
 }
 
-/// Puts the user's own picture back.
+/// Puts the user's own pictures back.
 pub fn restore_background() {
     let kept = crate::settings::home().join("own-background.txt");
     let Ok(own) = std::fs::read_to_string(&kept) else { return };
+    let (place, rest) = own.split_once('\n').unwrap_or((&own, ""));
     let back = || unsafe {
         let d: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
-        d.SetWallpaper(windows::core::PCWSTR::null(), &HSTRING::from(own.trim()))
+        d.SetPosition(DESKTOP_WALLPAPER_POSITION(place.parse().unwrap_or(DWPOS_FILL.0)))?;
+        let lines: Vec<&str> = rest.split('\n').collect();
+        for s in lines.chunks_exact(2) {
+            // A screen may be gone by now.
+            let _ = d.SetWallpaper(&HSTRING::from(s[0]), &HSTRING::from(s[1]));
+        }
+        windows::core::Result::Ok(())
     };
     if back().is_ok() {
         let _ = std::fs::remove_file(kept);

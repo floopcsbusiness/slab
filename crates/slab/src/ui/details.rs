@@ -255,6 +255,11 @@ impl App {
                     what: Sure::Recycle(e.p.dir.clone()),
                 });
             }
+            if e.origin == Origin::Own && e.p.dir.iter().any(|c| c == "wallpaper_engine") && ui.add(Push::new("Edit in Wallpaper Engine").small()).clicked() {
+                // Its editor can only be started from its own window.
+                open_outside("steam://rungameid/431960");
+                self.say("Press Wallpaper Editor at the bottom left of Wallpaper Engine's window. Close it again when you are done.", false);
+            }
         });
     }
 
