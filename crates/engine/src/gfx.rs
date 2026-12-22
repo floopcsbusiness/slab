@@ -97,6 +97,8 @@ pub struct Gpu {
     pub dev: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
     blends: RefCell<HashMap<(Blend, bool), ID3D11BlendState>>,
+    /// Drawing leaves the target's alpha alone. The frame has to stay opaque, because layers read it back.
+    pub keep_alpha: Cell<bool>,
     rasters: RefCell<HashMap<(bool, bool), ID3D11RasterizerState>>,
     depths: RefCell<HashMap<(bool, bool), ID3D11DepthStencilState>>,
     samplers: RefCell<HashMap<Sampling, ID3D11SamplerState>>,
@@ -143,6 +145,7 @@ impl Gpu {
             dev,
             ctx,
             blends: Default::default(),
+            keep_alpha: Cell::new(false),
             rasters: Default::default(),
             depths: Default::default(),
             samplers: Default::default(),
@@ -330,9 +333,9 @@ impl Gpu {
         }
     }
 
-    pub fn set_states(&self, blend: Blend, write_alpha: bool, cull: bool, depth: (bool, bool)) {
+    pub fn set_states(&self, blend: Blend, cull: bool, depth: (bool, bool)) {
         unsafe {
-            self.ctx.OMSetBlendState(&self.blend(blend, write_alpha), None, u32::MAX);
+            self.ctx.OMSetBlendState(&self.blend(blend, !self.keep_alpha.get()), None, u32::MAX);
             self.ctx.RSSetState(&self.raster(cull, false));
             self.ctx.OMSetDepthStencilState(&self.depth(depth), 0);
         }
@@ -424,6 +427,7 @@ impl Gpu {
     }
 
     pub fn bind_target(&self, t: &Target, depth: Option<&ID3D11DepthStencilView>) {
+        self.keep_alpha.set(false);
         unsafe {
             self.ctx.OMSetRenderTargets(Some(&[Some(t.rtv.clone())]), depth);
             self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: t.w as f32, Height: t.h as f32, MaxDepth: 1.0, ..Default::default() }]));

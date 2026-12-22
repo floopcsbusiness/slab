@@ -39,6 +39,13 @@ pub struct Spectrum {
     pub b64: [[f32; 64]; 2],
 }
 
+impl Spectrum {
+    /// All levels in a row, the way scripts take them.
+    pub fn levels(&self) -> Vec<f32> {
+        [self.b16.as_flattened(), self.b32.as_flattened(), self.b64.as_flattened()].concat()
+    }
+}
+
 impl Default for Spectrum {
     fn default() -> Self {
         Self { b16: [[0.0; 16]; 2], b32: [[0.0; 32]; 2], b64: [[0.0; 64]; 2] }
@@ -304,7 +311,7 @@ impl Pass {
                 ctx.VSSetSamplers(s as u32, Some(&[Some(gpu.sampler(t.map(|t| t.sampling).unwrap_or_default()))]));
             }
         }
-        gpu.set_states(self.blend, true, self.cull, self.depth);
+        gpu.set_states(self.blend, self.cull, self.depth);
         changed
     }
 

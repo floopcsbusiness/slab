@@ -1,7 +1,7 @@
 //! `render <out folder> <seconds> <shard>/<shards> [ids...]`: draws scenes offscreen for comparison.
-use engine::{gfx::{Gpu, encode_png}, pass::Spectrum, render::Renderer, value::Val, world::{Input, World}};
-use formats::{project::{Kind, Project}, source::Source};
-use std::{collections::HashMap, path::{Path, PathBuf}, rc::Rc, time::Instant};
+use engine::{gfx::{Gpu, encode_png}, pass::Spectrum, scene::{Options, Scene}, world::Input};
+use formats::project::{Kind, Project};
+use std::{path::{Path, PathBuf}, rc::Rc, time::Instant};
 
 const STEAM: &str = "C:/Program Files (x86)/Steam/steamapps";
 
@@ -34,28 +34,23 @@ fn one(gpu: &Rc<Gpu>, dir: &Path, out: &Path, secs: f32) -> engine::Result<Strin
         return Ok(String::new());
     }
     let assets = Path::new(STEAM).join("common/wallpaper_engine/assets");
-    let files = Rc::new(Source::open(&p.content, &[assets])?);
-    let user: HashMap<String, Val> = p.properties.iter().filter_map(|(k, v)| Some((k.clone(), Val::from_json(&v["value"])?))).collect();
     let t0 = Instant::now();
     let (w, h) = (1280, 720);
-    let mut world = World::load(files.clone(), "scene.json", user)?;
-    world.screen = [w as f32, h as f32];
-    // FX=n keeps only the first n effects of every layer, to find the one that breaks.
-    if let Some(n) = std::env::var("FX").ok().and_then(|v| v.parse::<usize>().ok()) {
-        world.objects.iter_mut().for_each(|o| o.effects.truncate(n));
+    let options = Options { size: [w, h], cache: Some(std::env::temp_dir().join("slab-shaders")), ..Default::default() };
+    let mut scene = Scene::load(gpu, &p, &assets, options)?;
+    if let Some(n) = std::env::var("FX").ok().and_then(|v| v.parse().ok()) {
+        scene.world.borrow_mut().objects.iter_mut().for_each(|o| o.effects.truncate(n));
     }
-    let hdr = world.general.flag("hdr", false);
-    let mut r = Renderer::new(gpu.clone(), files, Some(std::env::temp_dir().join("slab-shaders")), w, h, hdr, false)?;
     let dt = 1.0 / 30.0;
     for _ in 0..(secs / dt) as usize {
-        world.step(dt, Input { pointer: [0.5; 2], down: false });
-        r.draw(&world, Spectrum::default())?;
+        scene.step(dt, Input { pointer: [0.5; 2], ..Default::default() }, &Spectrum::default());
+        scene.draw(Spectrum::default())?;
     }
-    r.problems.append(&mut world.problems);
-    let px = r.read_frame()?;
+    let problems = scene.problems();
+    let px = scene.renderer.read_frame()?;
     let name = dir.file_name().unwrap().to_string_lossy().into_owned();
     std::fs::write(out.join(format!("{name}.png")), encode_png(w, h, &px)?).map_err(|e| e.to_string())?;
     gpu.clear_pool();
     let ms = t0.elapsed().as_millis();
-    Ok(if r.problems.is_empty() { format!("ok {ms}ms") } else { format!("ok {ms}ms | {}", r.problems.join(" | ")) })
+    Ok(if problems.is_empty() { format!("ok {ms}ms") } else { format!("ok {ms}ms | {}", problems.join(" | ")) })
 }

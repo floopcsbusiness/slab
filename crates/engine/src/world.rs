@@ -1,7 +1,7 @@
 //! The scene as data: layers, their properties, and everything that changes them over time.
 //! Nothing here touches the GPU, so scripts and tests can work with it directly.
 use crate::lighting::{self, Light};
-use crate::math::{M4, V3};
+use crate::math::{M4, V3, add, cross, normalize, scale, sub};
 use crate::puppet::Puppet;
 use crate::shader::Combos;
 use crate::text::{Block, Fonts};
@@ -10,7 +10,9 @@ use formats::Result;
 use formats::json::{self, Value};
 use formats::mdl::Mdl;
 use formats::source::Source;
-use std::collections::HashMap;
+use formats::tex::Tex;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,6 +80,92 @@ pub struct Effect {
     pub passes: Vec<EffectPass>,
 }
 
+/// Playback of a sprite sheet, video, sound or particle system, as far as scripts control it.
+#[derive(Clone, Debug)]
+pub struct Player {
+    /// A script took over the sprite sheet, which otherwise follows the clock all sheets share.
+    pub manual: bool,
+    pub playing: bool,
+    /// Whether a sound can be heard or a particle system has anything in it.
+    pub active: Cell<bool>,
+    pub rate: f32,
+    pub looping: bool,
+    /// Seconds, or the frame of a sprite sheet.
+    pub time: Cell<f64>,
+    pub length: Cell<f64>,
+    /// How long each frame of the sprite sheet lasts. `None` until somebody asks.
+    frames: Option<Rc<[f32]>>,
+    video: Option<bool>,
+    /// These only ever go up: starts, jumps to another time, finished rounds, and particles asked for per emitter.
+    pub plays: u32,
+    pub jumps: u32,
+    pub ends: Cell<u32>,
+    pub bursts: u32,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            manual: false,
+            playing: true,
+            active: Cell::new(true),
+            rate: 1.0,
+            looping: true,
+            time: Cell::new(0.0),
+            length: Cell::new(0.0),
+            frames: None,
+            video: None,
+            plays: 0,
+            jumps: 0,
+            ends: Cell::new(0),
+            bursts: 0,
+        }
+    }
+}
+
+impl Player {
+    fn seek(&mut self, to: f64) {
+        self.time.set(to.max(0.0));
+        self.jumps += 1;
+    }
+
+    /// The sprite sheet frame a script chose, if one did.
+    pub fn frame(&self) -> Option<usize> {
+        self.manual.then_some(self.time.get() as usize)
+    }
+
+    /// Where the clock all sprite sheets share is: the frame, and as a fraction how much of it has passed.
+    fn shared(&self, time: f64) -> f64 {
+        let mut t = time.rem_euclid(self.length.get().max(1e-6)) as f32;
+        for (i, f) in self.frames.iter().flat_map(|f| f.iter()).enumerate() {
+            if t < *f {
+                return i as f64 + (t / f) as f64;
+            }
+            t -= f;
+        }
+        0.0
+    }
+
+    /// Moves a sprite sheet on.
+    fn advance(&mut self, dt: f32) {
+        let Some(frames) = self.frames.as_ref().filter(|f| self.manual && self.playing && !f.is_empty()) else { return };
+        let n = frames.len();
+        let (mut frame, mut part) = (self.time.get() as usize % n, self.time.get().fract() as f32);
+        let mut left = dt * self.rate.max(0.0);
+        for _ in 0..n {
+            let rest = frames[frame].max(1e-4) * (1.0 - part);
+            if left < rest {
+                part += left / frames[frame].max(1e-4);
+                break;
+            }
+            left -= rest;
+            (frame, part) = ((frame + 1) % n, 0.0);
+            self.ends.set(self.ends.get() + (frame == 0) as u32);
+        }
+        self.time.set(frame as f64 + part.min(0.999) as f64);
+    }
+}
+
 pub struct Object {
     pub id: i64,
     pub name: String,
@@ -107,6 +195,9 @@ pub struct Object {
     /// Laid out text, for text layers that have been visible.
     pub text: Option<Block>,
     pub alive: bool,
+    /// Tells a new layer from the destroyed one whose place it took.
+    pub generation: u32,
+    pub play: Player,
     /// Local space to scene space; valid after `World::transforms`.
     pub world: M4,
     /// Visible, and so are all its parents.
@@ -133,6 +224,14 @@ impl Slot {
             Self::Object(o, _) | Self::EffectVisible(o, _) | Self::Constant(o, ..) | Self::Material(o, _) | Self::Instance(o, _) | Self::Animation(o, ..) => Some(*o),
         }
     }
+    /// Whether two properties belong to the same thing.
+    pub fn beside(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Constant(a, b, c, _), Self::Constant(x, y, z, _)) => (a, b, c) == (x, y, z),
+            (Self::EffectVisible(a, b), Self::EffectVisible(x, y)) | (Self::Animation(a, b, _), Self::Animation(x, y, _)) => (a, b) == (x, y),
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other) && self.object() == other.object(),
+        }
+    }
     pub fn name(&self) -> &str {
         match self {
             Self::Object(_, n) | Self::General(n) | Self::Constant(.., n) | Self::Material(_, n) | Self::Instance(_, n) | Self::Animation(.., n) => n,
@@ -152,7 +251,6 @@ pub struct Binding {
     pub slot: Slot,
     pub user: Option<User>,
     pub curve: Option<CurveState>,
-    pub script: Option<Script>,
     /// The value before curves are applied.
     pub base: Val,
 }
@@ -163,6 +261,15 @@ pub struct Input {
     /// 0..1 across the screen, y down.
     pub pointer: [f32; 2],
     pub down: bool,
+    /// Something covers the desktop under the pointer.
+    pub covered: bool,
+}
+
+/// What scripts keep between runs: per screen, then shared by all screens.
+#[derive(Default)]
+pub struct Storage {
+    pub places: [BTreeMap<String, String>; 2],
+    pub changed: bool,
 }
 
 pub struct World {
@@ -174,6 +281,16 @@ pub struct World {
     pub user: HashMap<String, Val>,
     pub user_rev: u32,
     pub bindings: Vec<Binding>,
+    /// Scripts nobody has started yet.
+    pub fresh: Vec<(Slot, Script)>,
+    pub storage: Storage,
+    /// User shortcuts a script wants opened.
+    pub opens: Vec<String>,
+    /// A script or shader listens to audio.
+    pub listens: bool,
+    pub screensaver: bool,
+    free: Vec<usize>,
+    defaults: HashMap<(String, usize), Rc<BTreeMap<String, Val>>>,
     models: HashMap<String, Option<Rc<Mdl>>>,
     fonts: Fonts,
     /// Things that went wrong, for the log.
@@ -237,13 +354,20 @@ impl World {
             user,
             user_rev: 1,
             bindings: Vec::new(),
+            fresh: Vec::new(),
+            storage: Storage::default(),
+            opens: Vec::new(),
+            listens: false,
+            screensaver: false,
+            free: Vec::new(),
+            defaults: HashMap::new(),
             models: HashMap::new(),
             fonts: Fonts::default(),
             problems: Vec::new(),
             time: 0.0,
             dt: 0.0,
-            input: Input { pointer: [0.5; 2], down: false },
-            input_last: Input { pointer: [0.5; 2], down: false },
+            input: Input { pointer: [0.5; 2], down: false, covered: false },
+            input_last: Input { pointer: [0.5; 2], down: false, covered: false },
             parallax: [0.5; 2],
             screen: [1920.0, 1080.0],
             ortho,
@@ -257,14 +381,15 @@ impl World {
         for o in scene["objects"].as_array().into_iter().flatten().filter(|o| o.is_object()) {
             w.add(o.clone());
         }
-        w.link_parents(0);
+        w.link_parents(0..w.objects.len());
         w.transforms();
         Ok(w)
     }
 
     /// Adds a layer from its scene file description and returns its index.
     pub fn add(&mut self, o: Value) -> usize {
-        let i = self.objects.len();
+        let i = self.free.pop().unwrap_or(self.objects.len());
+        let generation = self.objects.get(i).map_or(0, |o| o.generation + 1);
         let given = |k: &str| o.get(k).is_some_and(|v| !v.is_null());
         let kind = if given("image") {
             Kind::Image
@@ -286,7 +411,7 @@ impl World {
             Kind::Group
         };
         let id = json::num(&o["id"]).map(|n| n as i64).unwrap_or_else(|| self.objects.iter().map(|o| o.id).max().unwrap_or(0) + 1);
-        self.objects.push(Object {
+        let object = Object {
             id,
             name: o["name"].as_str().unwrap_or_default().into(),
             kind,
@@ -299,7 +424,7 @@ impl World {
             alpha: 1.0,
             color: [1.0; 3],
             brightness: 1.0,
-            parallax: [0.0; 2],
+            parallax: [1.0; 2],
             size: vec2(&o["size"]).unwrap_or([0.0; 2]),
             blend_mode: json::num(&o["colorBlendMode"]).unwrap_or(0.0) as i32,
             effects: Vec::new(),
@@ -309,10 +434,17 @@ impl World {
             puppet: None,
             text: None,
             alive: true,
+            generation,
+            play: Player::default(),
             world: M4::IDENTITY,
             shown: false,
             json: Rc::new(Value::Null),
-        });
+        };
+        if i < self.objects.len() {
+            self.objects[i] = object;
+        } else {
+            self.objects.push(object);
+        }
         // These are structure, not properties, and are read elsewhere.
         const SKIP: [&str; 12] =
             ["id", "name", "parent", "effects", "instance", "instanceoverride", "animationlayers", "dependencies", "size", "colorBlendMode", "attachment", "config"];
@@ -366,6 +498,13 @@ impl World {
         i
     }
 
+    /// Keeps a message for the log. Repeats are dropped, and so is everything after the first few hundred.
+    pub fn log(&mut self, text: String) {
+        if self.problems.len() < 300 && !self.problems.contains(&text) {
+            self.problems.push(text);
+        }
+    }
+
     /// Loads a model file once.
     pub fn model(&mut self, name: &str) -> Option<Rc<Mdl>> {
         if let Some(m) = self.models.get(name) {
@@ -376,9 +515,9 @@ impl World {
         m
     }
 
-    /// Turns parent ids into indices for layers from `first` on.
-    pub fn link_parents(&mut self, first: usize) {
-        for i in first..self.objects.len() {
+    /// Turns parent ids into indices.
+    pub fn link_parents(&mut self, layers: std::ops::Range<usize>) {
+        for i in layers {
             let Some(id) = json::num(&self.objects[i].json["parent"]).map(|n| n as i64) else { continue };
             self.objects[i].parent = self.objects.iter().position(|o| o.id == id && o.alive).filter(|&p| p != i);
         }
@@ -399,7 +538,12 @@ impl World {
             // Without a stored value the property keeps its default as the starting point.
             let base = if s.value.is_some() || s.user.is_some() { base } else { self.get(&slot).unwrap_or(base) };
             let curve = s.curve.map(|c| CurveState { frame: 0.0, playing: !c.start_paused, rate: 1.0, curve: c });
-            self.bindings.push(Binding { slot, user: s.user, curve, script: s.script, base });
+            if let Some(s) = s.script {
+                self.fresh.push((slot.clone(), s));
+            }
+            if s.user.is_some() || curve.is_some() {
+                self.bindings.push(Binding { slot, user: s.user, curve, base });
+            }
         }
     }
 
@@ -479,9 +623,14 @@ impl World {
         }
     }
 
-    /// One frame of everything that moves.
+    /// One frame of everything that moves, without scripts.
     pub fn step(&mut self, dt: f32, input: Input) {
         self.advance(dt, input);
+        self.settle();
+    }
+
+    /// Brings everything in line with changed properties. Scripts run between `advance` and this.
+    pub fn settle(&mut self) {
         self.puppets();
         self.transforms();
         self.texts();
@@ -515,11 +664,284 @@ impl World {
                     c.frame = c.frame.clamp(0.0, c.curve.length);
                     c.playing = false;
                 }
+                // Counting on for days would cost precision.
+                let round = c.curve.length * if c.curve.mode == Play::Mirror { 2.0 } else { 1.0 };
+                if c.curve.mode != Play::Single && round > 0.0 && !(0.0..round).contains(&c.frame) {
+                    c.frame = c.frame.rem_euclid(round);
+                }
             }
             let v = c.curve.at(c.curve.mode.fold(c.frame, c.curve.length), &b.base);
             let slot = b.slot.clone();
             self.set(&slot, v);
         }
+        for o in self.objects.iter_mut().filter(|o| o.alive) {
+            o.play.advance(dt);
+        }
+    }
+
+    /// The curve on a property, looked up by either of their names, among what belongs to the same thing.
+    pub fn curve(&mut self, like: &Slot, name: &str) -> Option<&mut Binding> {
+        self.bindings.iter_mut().find(|b| b.slot.beside(like) && b.curve.as_ref().is_some_and(|c| b.slot.name() == name || c.curve.name == name))
+    }
+
+    /// Scene-space matrix of a layer as it is right now.
+    pub fn matrix(&self, i: usize) -> M4 {
+        self.matrix_at(i, 0)
+    }
+
+    fn matrix_at(&self, i: usize, depth: usize) -> M4 {
+        let Some(o) = self.objects.get(i).filter(|_| depth < 64) else { return M4::IDENTITY };
+        let m = M4::trs(o.origin, o.angles, o.scale);
+        o.parent.map_or(m, |p| m.then(&self.socket(p, o.attachment.as_deref(), depth + 1)))
+    }
+
+    /// The matrix children of a layer hang on.
+    fn socket(&self, parent: usize, attachment: Option<&str>, depth: usize) -> M4 {
+        let m = self.matrix_at(parent, depth);
+        let at = attachment.and_then(|a| self.objects.get(parent)?.puppet.as_ref()?.attachment(a));
+        at.map_or(m, |a| a.then(&m))
+    }
+
+    /// Size of a layer in its own units, working it out if nothing has needed it yet.
+    pub fn layer_size(&mut self, i: usize) -> [f32; 2] {
+        let Some(o) = self.objects.get_mut(i) else { return [0.0; 2] };
+        if o.kind == Kind::Text {
+            let _ = self.fonts.update(&self.files, o);
+        } else if o.kind == Kind::Image && (o.size[0] <= 0.0 || o.size[1] <= 0.0) {
+            let model = o.json["image"].as_str().and_then(|m| self.files.json(m).ok()).unwrap_or(Value::Null);
+            let n = |k: &str| json::num(&model[k]).unwrap_or(0.0) as f32;
+            o.size = [n("width"), n("height")];
+            if json::boolean(&model["projectlayer"]) == Some(true) || json::boolean(&model["fullscreen"]) == Some(true) {
+                o.size = self.ortho.unwrap_or(self.screen);
+            } else if o.size[0] <= 0.0
+                && let Some(b) = self.picture(i)
+                && let Ok(t) = Tex::parse(&b)
+            {
+                self.objects[i].size = if t.frames.is_empty() { t.image } else { t.frame_size }.map(|v| v as f32);
+            }
+        }
+        self.objects[i].size
+    }
+
+    /// The file behind the first texture of an image layer.
+    pub fn picture(&self, i: usize) -> Option<Vec<u8>> {
+        let o = self.objects.get(i)?;
+        let given = o.material.textures.first().cloned().flatten();
+        let name = given.or_else(|| {
+            let model = self.files.json(o.json["image"].as_str()?).ok()?;
+            let material = self.files.json(model["material"].as_str()?).ok()?;
+            material["passes"][0]["textures"][0].as_str().map(str::to_owned)
+        })?;
+        self.files.read(&format!("materials/{name}.tex"))
+    }
+
+    /// Where the middle of a layer's picture is, relative to its position.
+    pub fn middle_offset(&mut self, i: usize) -> [f32; 2] {
+        let size = self.layer_size(i);
+        let Some(o) = self.objects.get(i) else { return [0.0; 2] };
+        match o.kind {
+            Kind::Text => o.text.as_ref().map_or([0.0; 2], |t| t.offset),
+            Kind::Image => crate::image::alignment(&o.props.text("alignment"), size),
+            _ => [0.0; 2],
+        }
+    }
+
+    /// Creates a layer while the scene runs and puts it at a place in the drawing order.
+    pub fn create(&mut self, v: Value, at: Option<usize>) -> usize {
+        let i = self.add(v);
+        self.link_parents(i..i + 1);
+        if let Some(at) = at {
+            self.reorder(i, at);
+        }
+        i
+    }
+
+    /// Moves a layer to a place in the drawing order.
+    pub fn reorder(&mut self, i: usize, at: usize) -> bool {
+        let Some(from) = self.order.iter().position(|&o| o == i) else { return false };
+        self.order.remove(from);
+        self.order.insert(at.min(self.order.len()), i);
+        true
+    }
+
+    /// Removes a layer with everything attached to it, and says which places became free.
+    pub fn destroy(&mut self, i: usize) -> Vec<usize> {
+        if !self.objects.get(i).is_some_and(|o| o.alive) {
+            return Vec::new();
+        }
+        let mut gone = vec![i];
+        self.objects[i].alive = false;
+        for c in 0..self.objects.len() {
+            if self.objects[c].alive && self.objects[c].parent == Some(i) {
+                gone.extend(self.destroy(c));
+            }
+        }
+        let o = &mut self.objects[i];
+        (o.puppet, o.text, o.parent, o.shown) = (None, None, None, false);
+        o.effects.clear();
+        self.order.retain(|&o| o != i);
+        self.bindings.retain(|b| b.slot.object() != Some(i));
+        self.fresh.retain(|(s, _)| s.object() != Some(i));
+        self.free.push(i);
+        gone
+    }
+
+    /// Hangs a layer on another one, or on nothing.
+    pub fn set_parent(&mut self, i: usize, parent: Option<usize>, attachment: Option<String>, stay: bool) {
+        let mut up = parent;
+        while let Some(p) = up {
+            if p == i {
+                return;
+            }
+            up = self.objects.get(p).and_then(|o| o.parent);
+        }
+        if i >= self.objects.len() || parent.is_some_and(|p| !self.objects.get(p).is_some_and(|o| o.alive)) {
+            return;
+        }
+        let local = match (stay, &attachment, parent) {
+            (false, ..) => None,
+            (true, Some(_), Some(_)) => Some(M4::IDENTITY),
+            (true, _, p) => Some(p.map_or(self.matrix(i), |p| self.matrix(i).then(&self.matrix(p).inverse()))),
+        };
+        let o = &mut self.objects[i];
+        (o.parent, o.attachment) = (parent, attachment);
+        if let Some(m) = local {
+            let k = crate::puppet::split(&m.0);
+            (o.origin, o.angles, o.scale) = (k.pos, k.angles, k.scale);
+        }
+    }
+
+    /// Where the pointer is on a layer, in the layer's own pixels from its top left corner.
+    pub fn local(&mut self, i: usize) -> [f32; 2] {
+        let (size, off) = (self.layer_size(i), self.middle_offset(i));
+        let Some(o) = self.objects.get(i) else { return [0.0; 2] };
+        let mut m = self.matrix(i);
+        let p = add(add(m.translation(), self.parallax_offset(o)), self.anchor_offset(o));
+        m.0[12..15].copy_from_slice(&p);
+        let (from, dir) = match self.ortho {
+            Some(_) => (self.cursor(), [0.0, 0.0, 1.0]),
+            None => {
+                let forward = normalize(sub(self.center, self.eye));
+                let right = normalize(cross(forward, self.up));
+                let up = cross(right, forward);
+                let reach = (self.fov().to_radians() * 0.5).tan();
+                let [x, y] = [(self.input.pointer[0] * 2.0 - 1.0) * reach * self.screen[0] / self.screen[1], (1.0 - self.input.pointer[1] * 2.0) * reach];
+                (self.eye, add(forward, add(scale(right, x), scale(up, y))))
+            }
+        };
+        let back = m.inverse();
+        let (from, dir) = (back.point(from), back.dir(dir));
+        // Follow the line of sight to the plane the layer lies in.
+        let t = if dir[2].abs() > 1e-6 { -from[2] / dir[2] } else { 0.0 };
+        let [x, y] = [from[0] + dir[0] * t, from[1] + dir[1] * t];
+        [x - off[0] + size[0] * 0.5, size[1] * 0.5 - (y - off[1])]
+    }
+
+    /// Layers under the pointer that react to it, topmost first, with the pointer's place on them.
+    pub fn hits(&mut self) -> Vec<(usize, [f32; 2])> {
+        let mut out = Vec::new();
+        if self.input.covered {
+            return out;
+        }
+        for i in self.order.clone().into_iter().rev() {
+            let o = &self.objects[i];
+            if !o.shown || !matches!(o.kind, Kind::Image | Kind::Text) || !o.props.flag("solid", true) {
+                continue;
+            }
+            let stop = o.props.flag("disablepropagation", false);
+            let (size, at) = (self.layer_size(i), self.local(i));
+            if (0..2).all(|a| (0.0..=size[a]).contains(&at[a])) {
+                out.push((i, at));
+                if stop {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Everything the shader of an effect pass can be told, with the values it has if nobody does.
+    pub fn defaults(&mut self, i: usize, e: usize, p: usize) -> Rc<BTreeMap<String, Val>> {
+        let Some(file) = self.objects.get(i).and_then(|o| o.effects.get(e)).map(|e| e.file.clone()) else { return Rc::default() };
+        if let Some(d) = self.defaults.get(&(file.clone(), p)) {
+            return d.clone();
+        }
+        let read = || {
+            let effect = self.files.json(&file).ok()?;
+            let pass = self.files.json(effect["passes"][p]["material"].as_str()?).ok()?["passes"][0].clone();
+            let shader = crate::shader::Source2::load(&self.files, pass["shader"].as_str()?).ok()?;
+            let mut out = BTreeMap::new();
+            for u in shader.uniforms.values() {
+                let (Some(name), Some(v)) = (&u.material, &u.default) else { continue };
+                let mut a = [0.0; 4];
+                a.iter_mut().zip(v).for_each(|(a, v)| *a = *v);
+                out.insert(name.clone(), if v.len() == 1 { Val::Num(v[0]) } else { Val::Vec(a, v.len().min(4)) });
+            }
+            for (k, v) in pass["constantshadervalues"].as_object().into_iter().flatten() {
+                out.extend(Val::from_json(v).map(|v| (k.to_lowercase(), v)));
+            }
+            Some(Rc::new(out))
+        };
+        let d = read().unwrap_or_default();
+        self.defaults.insert((file, p), d.clone());
+        d
+    }
+
+    /// Commands scripts give to sprite sheets, videos, sounds and particle systems. Questions return a number.
+    pub fn player(&mut self, i: usize, what: &str, n: f64) -> Option<f64> {
+        let time = self.time;
+        if matches!(what, "sheet" | "video") && self.objects.get(i)?.play.video.is_none() {
+            let b = self.picture(i).unwrap_or_default();
+            let t = Tex::parse(&b);
+            let p = &mut self.objects[i].play;
+            p.video = Some(t.as_ref().is_ok_and(|t| t.video));
+            let frames: Rc<[f32]> = t.iter().flat_map(|t| &t.frames).map(|f| f.time).collect();
+            if !frames.is_empty() {
+                p.length.set(frames.iter().map(|f| *f as f64).sum());
+            }
+            p.frames = Some(frames);
+        }
+        let o = self.objects.get_mut(i)?;
+        let (p, counted) = (&mut o.play, matches!(o.kind, Kind::Particle | Kind::Sound));
+        let frames = p.frames.as_ref().map_or(0, |f| f.len());
+        if frames > 0 && !p.manual {
+            p.time.set(p.shared(time));
+            p.manual = matches!(what, "pause" | "stop" | "seek") || what == "setRate" && n != 1.0;
+        }
+        let yes = |b: bool| Some(b as u8 as f64);
+        match what {
+            "sheet" => return Some(1.0).filter(|_| frames > 0),
+            "video" => return Some(1.0).filter(|_| p.video == Some(true)),
+            "playing" => return yes(if counted { p.active.get() } else { p.playing }),
+            "time" => return Some(p.time.get()),
+            "duration" => return Some(p.length.get()),
+            "frames" => return Some(frames as f64),
+            "rate" => return Some(p.rate as f64),
+            "looping" => return yes(p.looping),
+            "ends" => return Some(p.ends.get() as f64),
+            "setRate" => p.rate = n as f32,
+            "setLoop" => p.looping = n != 0.0,
+            "play" => {
+                (p.playing, p.plays) = (true, p.plays + 1);
+                p.active.set(true);
+            }
+            "pause" => {
+                p.playing = false;
+                if o.kind != Kind::Particle {
+                    p.active.set(false);
+                }
+            }
+            "stop" => {
+                p.playing = false;
+                p.active.set(false);
+                p.seek(0.0);
+            }
+            "seek" => p.seek(if frames > 0 { n.trunc().clamp(0.0, frames as f64 - 1.0) } else { n }),
+            "join" => (p.manual, p.rate) = (false, 1.0),
+            "emit" => p.bursts += n.clamp(0.0, 10000.0) as u32,
+            _ => {}
+        }
+        None
     }
 
     pub fn puppets(&mut self) {
@@ -607,8 +1029,13 @@ impl World {
         [m[0] + (self.input.pointer[0] - 0.5) * v[0], m[1] + (0.5 - self.input.pointer[1]) * v[1], 0.0]
     }
 
-    /// How far parallax moves a layer.
+    /// How far parallax moves a layer. Attached layers move along with the one everything hangs on.
     pub fn parallax_offset(&self, o: &Object) -> V3 {
+        let mut o = o;
+        for _ in 0..64 {
+            let Some(p) = o.parent else { break };
+            o = &self.objects[p];
+        }
         let g = &self.general;
         let (Some(size), true) = (self.ortho, g.flag("cameraparallax", false)) else { return [0.0; 3] };
         let (amount, influence) = (g.num("cameraparallaxamount", 0.5), g.num("cameraparallaxmouseinfluence", 0.5));
@@ -753,7 +1180,7 @@ mod tests {
             {"id":1,"image":"a.json","origin":{"value":"5 6 7","animation":{"c0":[{"frame":0,"value":0},{"frame":10,"value":10}],
             "c1":[{"frame":0,"value":1}],"c2":[{"frame":0,"value":2}],"relative":true,"options":{"fps":10,"length":10,"mode":"single"}}}}]}"#,
         );
-        w.advance(0.5, Input { pointer: [1.0, 0.0], down: false });
+        w.advance(0.5, Input { pointer: [1.0, 0.0], down: false, covered: false });
         w.transforms();
         let p = w.objects[0].world.translation();
         assert!((p[0] - 10.0).abs() < 1e-3 && p[1] == 7.0 && p[2] == 9.0, "{p:?}");

@@ -79,6 +79,8 @@ pub struct ImageLayer {
     kept: Option<(Rc<Target>, u64)>,
     kept_frame: u64,
     points: Vec<f32>,
+    /// What the shape was made from: settings revision, alignment, used part of the texture.
+    shaped: (u32, String, [f32; 2]),
 }
 
 fn model_size(model: &Value, given: [f32; 2]) -> [f32; 2] {
@@ -199,6 +201,7 @@ impl ImageLayer {
             kept: None,
             kept_frame: 0,
             points: Vec::new(),
+            shaped: Default::default(),
         };
         let texture = l.base_texture(r, o.material.textures.first().cloned().flatten());
         let mut uv = [1.0; 2];
@@ -225,7 +228,8 @@ impl ImageLayer {
         if l.size[0] <= 0.0 || l.size[1] <= 0.0 {
             return Err("layer has no size".into());
         }
-        l.reshape(r, &o.props.text("alignment"), uv)?;
+        l.shaped = (o.props.rev, o.props.text("alignment"), uv);
+        l.reshape(r)?;
         if let Some(p) = &o.puppet {
             l.mesh = Some(Mesh::new(r, &p.mdl, uv)?);
         }
@@ -244,8 +248,9 @@ impl ImageLayer {
         if name.starts_with('_') || name.starts_with('$') { None } else { r.texture(&name) }
     }
 
-    fn reshape(&mut self, r: &Renderer, align: &str, uv: [f32; 2]) -> Result<()> {
-        let [w, h] = self.size;
+    fn reshape(&mut self, r: &Renderer) -> Result<()> {
+        let (_, align, uv) = &self.shaped;
+        let ([w, h], uv) = (self.size, *uv);
         let mut v = if self.fullscreen { corners(2.0, 2.0, [0.0; 2], uv).to_vec() } else { corners(w, h, alignment(align, self.size), uv).to_vec() };
         self.offset = if self.fullscreen { [0.0; 2] } else { alignment(align, self.size) };
         v.extend(if self.fullscreen { corners(2.0, 2.0, [0.0; 2], [1.0; 2]) } else { corners(w, h, self.offset, [1.0; 2]) });
@@ -402,6 +407,14 @@ impl ImageLayer {
         if self.text.is_some() && !self.retype(r, world, i)? {
             return Ok(());
         }
+        if self.text.is_none() && self.shaped.0 != o.props.rev {
+            self.shaped.0 = o.props.rev;
+            let align = o.props.text("alignment");
+            if align != self.shaped.1 {
+                self.shaped.1 = align;
+                self.reshape(r)?;
+            }
+        }
         let effects = self.effects.iter().zip(&o.effects).any(|(c, e)| c.is_some() && e.visible);
         let wanted = r.wanted.contains(&o.id);
         if !effects && o.blend_mode == 0 && (self.passthrough || o.alpha <= 0.0) && !wanted {
@@ -499,7 +512,9 @@ impl ImageLayer {
             self.backdrop(r, world, i, now, &screen)?;
             let text = self.picture();
             let s = self.base[0].as_mut().unwrap();
+            r.frame_of_sheet = o.play.frame();
             let tex = textures(r, world, s, text.as_ref(), &[], true);
+            r.frame_of_sheet = None;
             r.to_screen();
             r.changed |= s.pass.bind(&r.gpu, &now.frame, &screen, &tex);
             match &self.mesh {
@@ -541,7 +556,9 @@ impl ImageLayer {
                     unsafe { r.gpu.ctx.ClearRenderTargetView(&target.rtv, &fill) };
                 }
                 let s = self.base[1].as_mut().unwrap();
+                r.frame_of_sheet = o.play.frame();
                 let tex = textures(r, world, s, text.as_ref(), &[], false);
+                r.frame_of_sheet = None;
                 // Layers that show what is below look it up by where they are on screen.
                 let d = if self.passthrough { &screen } else { &layer };
                 s.pass.blend = if text.is_some() { Blend::Translucent } else { Blend::Normal };
@@ -668,7 +685,9 @@ impl ImageLayer {
                 }
                 let Some(mut s) = self.base[1].take() else { return Ok(false) };
                 let text = self.picture();
+                r.frame_of_sheet = world.objects[i].play.frame();
                 let tex = textures(r, world, &s, text.as_ref(), &[], false);
+                r.frame_of_sheet = None;
                 let mut d = Draw::new(if self.passthrough { layer.effect_mvp } else { layer.mvp });
                 (d.model, d.effect_mvp, d.effect_proj, d.color) = (layer.model, layer.effect_mvp, layer.effect_proj, layer.color);
                 let changed = s.pass.update(&now.frame, &d, &tex);

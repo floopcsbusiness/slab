@@ -16,8 +16,12 @@ pub struct Layer {
     pub additive: bool,
     pub frame: f32,
     pub playing: bool,
+    /// How often it has reached its end.
+    pub ends: u32,
     /// Removed once it has finished; used by scripts that trigger one-off animations.
     pub once: bool,
+    /// Removed. Its place is free for the next one, so that the others keep their numbers.
+    pub gone: bool,
 }
 
 /// Spring state of a bone with physics.
@@ -43,8 +47,8 @@ pub struct Puppet {
     pub world: Vec<M4>,
     /// Rows of 4x3 matrices ready for the shader.
     pub skin: Vec<f32>,
-    /// Local transforms forced by scripts.
-    pub forced: Vec<Option<M4>>,
+    /// Bones placed by scripts, for the next pose only. The flag tells whether that is relative to the parent.
+    forced: Vec<Option<(bool, M4)>>,
     bind: Vec<Key>,
     unbind: Vec<M4>,
     springs: Vec<Option<Spring>>,
@@ -99,7 +103,7 @@ impl Puppet {
             .position(|a| Some(a.id) == want)
             .or_else(|| animations.iter().position(|a| Some(a.name.as_str()) == named))?;
         let num = |k: &str, d: f32| json::num(&v[k]).unwrap_or(d as f64) as f32;
-        self.layers.push(Layer {
+        let layer = Layer {
             id: json::num(&v["id"]).unwrap_or(0.0) as i64,
             name: v["name"].as_str().unwrap_or(&animations[animation].name).to_owned(),
             animation,
@@ -109,9 +113,17 @@ impl Puppet {
             additive: json::boolean(&v["additive"]).unwrap_or(false),
             frame: 0.0,
             playing: true,
+            ends: 0,
             once: false,
-        });
-        Some(self.layers.len() - 1)
+            gone: false,
+        };
+        let at = self.layers.iter().position(|l| l.gone).unwrap_or(self.layers.len());
+        if at < self.layers.len() {
+            self.layers[at] = layer;
+        } else {
+            self.layers.push(layer);
+        }
+        Some(at)
     }
 
     pub fn advance(&mut self, dt: f32) {
@@ -120,14 +132,21 @@ impl Puppet {
             if l.playing && l.visible {
                 l.frame += dt * a.fps * l.rate;
             }
-            if a.mode == Mode::Single && l.frame >= a.length as f32 {
-                l.frame = a.length as f32;
-                l.playing = false;
+            let end = a.length.max(1) as f32;
+            let round = if a.mode == Mode::Mirror { end * 2.0 } else { end };
+            if a.mode == Mode::Single || l.once {
+                if l.playing && l.frame >= end {
+                    (l.frame, l.playing, l.gone) = (a.length as f32, false, l.once);
+                    l.ends += 1;
+                }
+            } else if !(0.0..round).contains(&l.frame) {
+                l.ends += 1;
+                l.frame = l.frame.rem_euclid(round);
             }
+            l.visible &= !l.gone;
         }
-        let animations = &self.mdl.animations;
-        self.layers.retain(|l| !l.once || l.frame < animations[l.animation].length as f32);
         self.pose(dt);
+        self.forced.fill(None);
     }
 
     fn pose(&mut self, dt: f32) {
@@ -158,10 +177,12 @@ impl Puppet {
         }
         for i in 0..pose.len() {
             let k = &pose[i];
-            let local = self.forced[i].unwrap_or_else(|| M4::trs(k.pos, k.angles, k.scale));
-            let mut m = match self.mdl.bones[i].parent.filter(|p| *p < i) {
-                Some(p) => local.then(&self.world[p]),
-                None => local,
+            let parent = self.mdl.bones[i].parent.filter(|p| *p < i).map(|p| self.world[p]);
+            let place = |m: M4| parent.map_or(m, |p| m.then(&p));
+            let mut m = match self.forced[i] {
+                Some((true, m)) => place(m),
+                Some((false, m)) => m,
+                None => place(M4::trs(k.pos, k.angles, k.scale)),
             };
             if let Some(s) = &mut self.springs[i] {
                 m = s.step(m, dt);
@@ -183,6 +204,20 @@ impl Puppet {
 
     pub fn bone(&self, name: &str) -> Option<usize> {
         self.mdl.bones.iter().position(|b| b.name == name)
+    }
+
+    /// A bone's matrix, relative to its parent or to the puppet.
+    pub fn get_bone(&self, b: usize, local: bool) -> Option<M4> {
+        let m = *self.world.get(b)?;
+        let parent = self.mdl.bones[b].parent.filter(|_| local).and_then(|p| self.world.get(p));
+        Some(parent.map_or(m, |p| m.then(&p.inverse())))
+    }
+
+    /// Places a bone for the next frame.
+    pub fn set_bone(&mut self, b: usize, local: bool, m: M4) {
+        if let Some(f) = self.forced.get_mut(b) {
+            *f = Some((local, m));
+        }
     }
 
     /// Whether anything can still move without outside help.

@@ -99,8 +99,12 @@ pub struct Renderer {
     pub changed: bool,
     pub frame_no: u64,
     pub now: Rc<Now>,
+    /// The sprite sheet frame to use instead of the one the clock is at.
+    pub frame_of_sheet: Option<usize>,
     versions: u64,
     layers: Vec<Layer>,
+    /// Which layer each of `layers` was built for; places are reused.
+    built_for: Vec<u32>,
     textures: HashMap<String, Option<Rc<Texture>>>,
     picked: HashMap<String, Option<Rc<Texture>>>,
     bloom: Option<Bloom>,
@@ -137,8 +141,10 @@ impl Renderer {
             changed: true,
             frame_no: 0,
             now: Rc::new(Now { frame: Frame::default(), view: View { flat: M4::IDENTITY, perspective: M4::IDENTITY } }),
+            frame_of_sheet: None,
             versions: 0,
             layers: Vec::new(),
+            built_for: Vec::new(),
             textures: HashMap::new(),
             picked: HashMap::new(),
             bloom: None,
@@ -273,7 +279,10 @@ impl Renderer {
     pub fn bound(&mut self, world: &World, input: &Input, previous: Option<&Bound>, buffers: &[Option<Bound>], into_screen: bool) -> Option<Bound> {
         let time = world.time as f32;
         match input {
-            Input::File(t) => Some(Bound::texture(t, time)),
+            Input::File(t) => Some(match self.frame_of_sheet {
+                Some(f) => Bound::texture_frame(t, Some(f)),
+                None => Bound::texture(t, time),
+            }),
             Input::Previous => previous.cloned(),
             Input::Buffer(i) => buffers.get(*i).cloned().flatten(),
             Input::Below if into_screen => self.screen.copy(&self.gpu).ok(),
@@ -320,6 +329,11 @@ impl Renderer {
     fn build(&mut self, world: &World, i: usize) {
         while self.layers.len() < world.objects.len() {
             self.layers.push(Layer::Unbuilt);
+            self.built_for.push(0);
+        }
+        let generation = world.objects[i].generation;
+        if self.built_for[i] != generation {
+            (self.built_for[i], self.layers[i]) = (generation, Layer::Unbuilt);
         }
         if !matches!(self.layers[i], Layer::Unbuilt) {
             return;
@@ -385,6 +399,9 @@ impl Renderer {
             self.gpu.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         }
         self.screen.version += 1;
+        for (l, _) in self.layers.iter_mut().zip(&world.objects).filter(|(_, o)| !o.alive) {
+            *l = Layer::Unbuilt;
+        }
         let mut drawn = Vec::with_capacity(world.order.len());
         for &i in &world.order {
             let o = &world.objects[i];
@@ -450,6 +467,7 @@ impl Renderer {
     /// Binds the frame as the place to draw to.
     pub fn to_screen(&mut self) {
         self.gpu.bind_target(&self.screen.main, self.screen.depth.as_ref());
+        self.gpu.keep_alpha.set(true);
         self.screen.version += 1;
     }
 

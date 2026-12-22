@@ -6,7 +6,7 @@ edition.workspace = true
 [dependencies]
 formats.workspace = true
 serde_json.workspace = true
-rquickjs = "0.15"
+rquickjs = { version = "0.15", features = ["loader"] }
 skrifa = "0.49"
 harfrust = "0.15"
 ab_glyph_rasterizer = "0.1"
@@ -25,5 +25,6 @@ features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     "Win32_System_SystemInformation",
+    "Win32_System_Time",
     "Win32_UI_Shell",
 ]

@@ -328,12 +328,17 @@ struct Env<'a> {
     count: f32,
     instance: Option<&'a Props>,
     bounds: [f32; 2],
+    /// Whether emitters run, and how many particles a script wants from each on top.
+    emit: bool,
+    extra: u32,
 }
 
 pub struct Particles {
     root: System,
     rng: Rng,
     warmed: bool,
+    /// Starts, stops and extra particles seen so far.
+    seen: [u32; 3],
 }
 
 #[repr(C)]
@@ -772,7 +777,7 @@ impl System {
         let audio: Vec<f32> = self.operators.iter().map(|o| match &o.force { Force::Turbulence { audio, .. } | Force::Vortex { audio, .. } => audio.level(env.spectrum), _ => 1.0 }).collect();
         let mut groups = std::mem::take(&mut self.groups);
         for g in &mut groups {
-            g.age += env.dt;
+            g.age += if env.emit { env.dt } else { 0.0 };
             // Control points as this group sees them; event groups sit at their event.
             let here: [V3; 8] = std::array::from_fn(|i| if world { env.model.point(add(self.frame.point(points[i]), g.at)) } else { points[i] });
             self.operate(&mut g.particles, env, &here, g.age, &audio);
@@ -799,8 +804,8 @@ impl System {
             }
             let old = g.particles.len();
             for (i, e) in self.emitters.iter().enumerate() {
-                let n = e.due(&mut g.emitters[i], g.age, env, rng);
-                for _ in 0..n {
+                let n = if env.emit { e.due(&mut g.emitters[i], g.age, env, rng) } else { 0 };
+                for _ in 0..n + if parent.is_none() { env.extra } else { 0 } {
                     if g.particles.len() >= max {
                         break;
                     }
@@ -1225,7 +1230,7 @@ impl Particles {
         let file = o.json["particle"].as_str().ok_or("layer has no particle system")?;
         let mut root = System::load(r, file, M4::IDENTITY, 0)?;
         root.start_groups();
-        Ok(Self { root, rng: Rng::new(o.id as u64 ^ 0x51ab), warmed: false })
+        Ok(Self { root, rng: Rng::new(o.id as u64 ^ 0x51ab), warmed: false, seen: [0; 3] })
     }
 
     pub fn draw(&mut self, r: &mut Renderer, world: &World, i: usize) {
@@ -1250,7 +1255,15 @@ impl Particles {
             count: over("count"),
             instance: on.then_some(n),
             bounds: world.view_size(),
+            emit: o.play.playing,
+            extra: o.play.bursts - self.seen[2],
         };
+        let p = &o.play;
+        if self.seen[1] != p.jumps || self.seen[0] != p.plays && self.root.finished() {
+            self.root.clear();
+            self.root.start_groups();
+        }
+        self.seen = [p.plays, p.jumps, p.bursts];
         if !self.warmed {
             self.warmed = true;
             let (dt, end) = (env.dt, env.time);
@@ -1263,6 +1276,7 @@ impl Particles {
             (env.dt, env.time) = (dt, end);
         }
         self.root.advance(&env, &mut self.rng, None);
+        p.active.set(self.count() > 0 || p.playing && !self.root.finished());
         let tint = if on { n.v3("colorn", n.get("color").and_then(Val::v3).map_or([1.0; 3], |c| scale(c, 1.0 / 255.0))) } else { [1.0; 3] };
         let paint = Paint { tint, alpha: over("alpha"), size: env.size };
         if let Err(e) = self.root.draw(r, world, i, &paint, &env) {
@@ -1286,6 +1300,17 @@ struct Paint {
 }
 
 impl System {
+    /// Whether nothing is left and nothing more will come.
+    fn finished(&self) -> bool {
+        let done = |g: &Group| g.particles.is_empty() && self.emitters.iter().zip(&g.emitters).all(|(e, m)| e.finished(m, g.age));
+        self.groups.iter().all(done) && self.children.iter().all(|c| c.system.finished())
+    }
+
+    fn clear(&mut self) {
+        self.groups.clear();
+        self.children.iter_mut().for_each(|c| c.system.clear());
+    }
+
     fn start_groups(&mut self) {
         let g = self.group([0.0; 3], None);
         self.groups.push(g);
@@ -1485,7 +1510,7 @@ mod tests {
         let mut rng = Rng::new(7);
         let steps = (secs * 60.0) as usize;
         for i in 0..steps {
-            let env = Env { dt: 1.0 / 60.0, time: i as f32 / 60.0, spectrum: &spectrum, pointer: [0.0; 3], model: M4::IDENTITY, model_inverse: M4::IDENTITY, size: 1.0, speed: 1.0, life: 1.0, rate: 1.0, count: 1.0, instance: None, bounds: [1920.0, 1080.0] };
+            let env = Env { dt: 1.0 / 60.0, time: i as f32 / 60.0, spectrum: &spectrum, pointer: [0.0; 3], model: M4::IDENTITY, model_inverse: M4::IDENTITY, size: 1.0, speed: 1.0, life: 1.0, rate: 1.0, count: 1.0, instance: None, bounds: [1920.0, 1080.0], emit: true, extra: 0 };
             s.advance(&env, &mut rng, None);
         }
     }
