@@ -66,6 +66,8 @@ pub struct General {
     pub updates: bool,
     /// The welcome page was finished.
     pub welcomed: bool,
+    /// The search box, which came later than the settings, has got its hotkey.
+    pub search_key: bool,
 }
 
 impl Default for General {
@@ -87,6 +89,7 @@ impl Default for General {
             transition_seconds: 1.2,
             updates: true,
             welcomed: false,
+            search_key: false,
         }
     }
 }
@@ -179,6 +182,8 @@ pub enum Action {
     Open,
     /// Opens the small window for changing the wallpaper, or closes it.
     Switcher,
+    /// Opens the box for finding a wallpaper by name, or closes it.
+    Search,
     Icons,
     Screenshot,
     Screensaver,
@@ -367,14 +372,23 @@ fn file() -> PathBuf {
 impl Settings {
     /// How everything is at first.
     pub fn first() -> Self {
-        Self { hotkeys: vec![Hotkey { keys: "Ctrl+Alt+S".into(), what: Action::Switcher }], ..Self::default() }
+        Self { hotkeys: vec![Hotkey { keys: "Ctrl+Alt+S".into(), what: Action::Switcher }], ..Self::default() }.with_search()
+    }
+
+    /// Gives the search box its hotkey once. Whoever removes or changes it afterwards keeps it that way.
+    fn with_search(mut self) -> Self {
+        let keys = "Ctrl+Alt+F";
+        if !std::mem::replace(&mut self.general.search_key, true) && !self.hotkeys.iter().any(|h| h.what == Action::Search || h.keys == keys) {
+            self.hotkeys.push(Hotkey { keys: keys.into(), what: Action::Search });
+        }
+        self
     }
 
     /// `None` when there are none yet. A damaged file is kept aside instead of being overwritten.
     pub fn load() -> Option<Self> {
         let bytes = std::fs::read(file()).ok()?;
         match serde_json::from_slice(&bytes) {
-            Ok(s) => Some(s),
+            Ok(s) => Some(Self::with_search(s)),
             Err(_) => {
                 let _ = std::fs::copy(file(), file().with_extension("damaged.json"));
                 // Keeps every part that is still readable.
@@ -387,7 +401,7 @@ impl Settings {
                         good = trial;
                     }
                 }
-                serde_json::from_value(good).ok()
+                serde_json::from_value(good).ok().map(Self::with_search)
             }
         }
     }
@@ -612,6 +626,18 @@ mod tests {
         p.random = false;
         assert_eq!((0..4).map(|s| p.pick(s, 9)).collect::<Vec<_>>(), [0, 1, 2, 0]);
         assert_eq!(Playlist::default().pick(5, 1), 0);
+    }
+
+    #[test]
+    fn search_gets_its_key_once() {
+        let keys = |s: &Settings| s.hotkeys.iter().map(|h| h.keys.clone()).collect::<Vec<_>>();
+        let mut s = Settings::default().with_search();
+        assert_eq!(keys(&s), ["Ctrl+Alt+F"]);
+        s.hotkeys.clear();
+        assert!(s.with_search().hotkeys.is_empty(), "removed for good");
+        assert_eq!(keys(&Settings::first()), ["Ctrl+Alt+S", "Ctrl+Alt+F"]);
+        let taken = Settings { hotkeys: vec![Hotkey { keys: "Ctrl+Alt+F".into(), what: Action::Mute }], ..Default::default() };
+        assert_eq!(taken.with_search().hotkeys.len(), 1);
     }
 
     #[test]

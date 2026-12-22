@@ -27,7 +27,7 @@ It installs for your user only and needs no administrator. To remove it, use the
 - Library with search, tags, folders, favorites, and settings for each wallpaper
 - Playlists with a timer and 27 transitions
 - Pauses, mutes or stops when a game or a maximized window is in front, on battery, or when the screen is off
-- Quick switcher on `Ctrl+Alt+S`
+- Quick switcher on `Ctrl+Alt+S`, and a search box on `Ctrl+Alt+F`
 - Editor for scenes
 - Ten themes and a maker for your own
 - Screensaver, tray icon and hotkeys

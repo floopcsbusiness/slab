@@ -39,7 +39,7 @@ fn traits(e: &Entry, favorite: bool) -> Vec<String> {
     t
 }
 
-fn matches(e: &Entry, b: &Browser, favorite: bool, words: &[&str]) -> bool {
+pub fn matches(e: &Entry, b: &Browser, favorite: bool, words: &[&str]) -> bool {
     // A wallpaper with several tags stays as long as one of them is wanted.
     let tags = || e.p.tags.is_empty() || e.p.tags.iter().any(|t| !b.hidden.contains(&format!("tag:{}", t.to_lowercase())));
     words.iter().all(|w| e.words.contains(w)) && !traits(e, favorite).iter().any(|t| b.hidden.contains(t)) && tags()
@@ -194,8 +194,13 @@ impl App {
 
     fn card(&mut self, ui: &mut Ui, id: Id, rect: Rect, e: &Rc<Entry>, late: f32, on: bool) {
         let p = pal();
+        // In the quick switcher the pointer chooses too, so that there is only ever one highlight.
+        let keys = self.page == Page::Switch;
+        if keys && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.is_moving()) {
+            self.pick = Some(e.key.clone());
+        }
         let picked = self.pick.as_deref() == Some(&e.key);
-        let t = Tile { id, rect, title: &e.p.title, late, on, picked };
+        let t = Tile { id, rect, title: &e.p.title, late, on, picked, keys };
         let (r, paint, image) = t.show(ui, |ctx, paint, image, over| {
             let moves = over && e.p.preview.as_ref().is_some_and(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")));
             self.picture(ctx, paint, id, image, e, moves);
@@ -507,6 +512,8 @@ pub struct Tile<'a> {
     pub on: bool,
     /// Chosen, so it stays up.
     pub picked: bool,
+    /// Being chosen is what lights it up, wherever the pointer rests.
+    pub keys: bool,
 }
 
 impl Tile<'_> {
@@ -522,17 +529,18 @@ impl Tile<'_> {
         let mut part = ui.new_child(UiBuilder::new().max_rect(self.rect));
         part.multiply_opacity(t);
         let rect = self.rect.translate(vec2(0.0, 16.0 * (1.0 - t)));
-        let (mut face, up) = lift(&part, rect, &r, 4.0);
+        let (mut face, up) = if self.keys && !self.picked { (rect, 0.0) } else { lift(&part, rect, &r, 4.0) };
         let held = follow(ui.ctx(), id.with("picked"), self.picked as u8 as f32, 0.25, LIFT);
+        let lit = up.max(if self.keys { held } else { 0.0 });
         let paint = part.painter().clone();
         if held > 0.0 && up < 1.0 {
-            paint.rect_filled(rect, 0.0, mix(p.ink, p.accent, up));
+            paint.rect_filled(rect, 0.0, mix(p.ink, p.accent, lit));
             face = face.translate(Vec2::splat(-4.0 * held * (1.0 - up)));
         }
         paint.rect_filled(face, 0.0, p.surface);
         let image = Rect::from_min_max(face.min, pos2(face.max.x, face.max.y - 36.0 * face.height() / rect.height()));
         picture(ui.ctx(), &paint, image, r.hovered());
-        let line = mix(p.ink, p.accent, up.max(self.on as u8 as f32));
+        let line = mix(p.ink, p.accent, lit.max(self.on as u8 as f32));
         paint.hline(face.x_range(), image.max.y, Stroke::new(2.0, line));
         paint.rect_stroke(face, 0.0, Stroke::new(2.0, line), StrokeKind::Inside);
         let g = caps(&paint, self.title, medium(11.5), p.ink, face.width() - 20.0, 1);

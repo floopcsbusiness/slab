@@ -36,6 +36,7 @@ fn main() {
     let done = match first.as_str() {
         "--player" => player(),
         "--switch" => player_window().and_then(|_| ui::run(ui::Page::Switch)),
+        "--search" => player_window().and_then(|_| ui::run(ui::Page::Search)),
         "--install" => install::install(),
         "--update" => install::replace("updated"),
         "--uninstall" => install::uninstall(),
@@ -142,11 +143,11 @@ pub fn open_interface() {
     }
 }
 
-/// Brings up the small window for changing the wallpaper, or takes it away again.
-pub fn open_switcher() {
-    match unsafe { FindWindowW(&HSTRING::from(control::SWITCH_CLASS), None) } {
+/// Brings up one of the small windows for changing the wallpaper, or takes it away again.
+pub fn toggle(class: &str, start: &str) {
+    match unsafe { FindWindowW(&HSTRING::from(class), None) } {
         Ok(h) => _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) },
-        Err(_) => spawn(&["--switch"]),
+        Err(_) => spawn(&[start]),
     }
 }
 

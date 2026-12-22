@@ -10,6 +10,7 @@ mod library;
 mod options;
 mod paint;
 mod playlists;
+mod search;
 mod start;
 mod steam;
 mod switcher;
@@ -18,7 +19,7 @@ mod update;
 mod web;
 mod workshop;
 
-use crate::control::{Ask, Link, SWITCH_CLASS, UI_CLASS};
+use crate::control::{Ask, Link, SEARCH_CLASS, SWITCH_CLASS, UI_CLASS};
 use crate::settings::{self, Action, Do, Layout, Settings};
 use egui::*;
 use egui_winit::winit;
@@ -34,6 +35,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -55,6 +57,15 @@ pub enum Page {
     Settings,
     /// The small window with only the wallpapers.
     Switch,
+    /// The box for finding a wallpaper by name.
+    Search,
+}
+
+impl Page {
+    /// A window of its own that goes away when something else is clicked.
+    fn small(self) -> bool {
+        matches!(self, Self::Switch | Self::Search)
+    }
 }
 
 const PAGES: [(Page, &str); 5] = [(Page::Installed, "Installed"), (Page::Workshop, "Workshop"), (Page::Playlists, "Playlists"), (Page::Editor, "Editor"), (Page::Settings, "Settings")];
@@ -141,6 +152,7 @@ pub struct App {
     pub workshop: workshop::State,
     pub editor: editor::State,
     pub switcher: switcher::State,
+    search: search::State,
     update: update::State,
     gpu: Rc<Gpu>,
 }
@@ -176,6 +188,7 @@ impl App {
             workshop: Default::default(),
             editor: Default::default(),
             switcher: Default::default(),
+            search: Default::default(),
             update: Default::default(),
             gpu,
         }
@@ -266,7 +279,7 @@ impl App {
                 // The themes someone made are work, not settings.
                 let colors = settings::Colors { themes: std::mem::take(&mut self.set.colors.themes), ..Default::default() };
                 let new = Settings { screens: self.set.screens.clone(), layout: self.set.layout, colors, ..Default::default() };
-                self.set = Settings { general: settings::General { welcomed: true, ..Default::default() }, hotkeys: Settings::first().hotkeys, ..new };
+                self.set = Settings { general: settings::General { welcomed: true, search_key: true, ..Default::default() }, hotkeys: Settings::first().hotkeys, ..new };
                 self.say("Everything is back to how it was at first", false);
             }
         }
@@ -286,7 +299,7 @@ impl App {
             }
         }
         self.hear_steam();
-        if self.page != Page::Switch {
+        if !self.page.small() {
             self.header(ui);
             self.both(ui);
             self.update_line(ui);
@@ -300,8 +313,9 @@ impl App {
             Page::Editor => self.editor_page(ui),
             Page::Installed => self.installed_page(ui),
             Page::Switch => self.switcher_page(ui),
+            Page::Search => self.search_page(ui),
         });
-        if self.page != Page::Switch {
+        if !self.page.small() {
             self.welcome(&ctx);
         }
         self.questions(&ctx);
@@ -500,6 +514,8 @@ struct Shell {
     window: Arc<Window>,
     gpu: Rc<Gpu>,
     chain: IDXGISwapChain1,
+    /// Puts a see-through window on the screen.
+    glass: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
     back: Option<Target>,
     painter: paint::Painter,
     input: egui_winit::State,
@@ -550,16 +566,17 @@ impl Main {
         if w > 0 && h > 0 && link.state.screens.iter().any(visible) {
             a = a.with_position(winit::dpi::PhysicalPosition::new(x, y)).with_inner_size(winit::dpi::PhysicalSize::new(w, h));
         }
-        let here = if self.page == Page::Switch { pointer_screen(&link.state.screens) } else { 0 };
-        if self.page == Page::Switch {
-            let [w, h] = switcher::SIZE;
-            a = a.with_class_name(SWITCH_CLASS).with_decorations(false).with_resizable(false).with_maximized(false).with_skip_taskbar(true).with_window_level(WindowLevel::AlwaysOnTop);
+        let here = if self.page.small() { pointer_screen(&link.state.screens) } else { 0 };
+        let glass = self.page == Page::Search;
+        if self.page.small() {
+            let ([w, h], class) = if glass { (search::SIZE, SEARCH_CLASS) } else { (switcher::SIZE, SWITCH_CLASS) };
+            a = a.with_no_redirection_bitmap(glass).with_class_name(class).with_decorations(false).with_resizable(false).with_maximized(false).with_skip_taskbar(true).with_window_level(WindowLevel::AlwaysOnTop);
             a = a.with_min_inner_size(winit::dpi::LogicalSize::new(400.0, 300.0)).with_inner_size(winit::dpi::LogicalSize::new(w, h));
             if let Some([x, y, sw, sh]) = link.state.screens.get(here).map(|s| s.rect) {
                 let at = |m: &winit::monitor::MonitorHandle| (m.position().x, m.position().y) == (x, y);
                 let scale = el.available_monitors().find(at).map_or(1.0, |m| m.scale_factor()) as f32;
                 let (w, h) = ((w * scale).min(sw as f32 * 0.9) as i32, (h * scale).min(sh as f32 * 0.9) as i32);
-                a = a.with_position(winit::dpi::PhysicalPosition::new(x + (sw - w) / 2, y + (sh - h) / 2)).with_inner_size(winit::dpi::PhysicalSize::new(w, h));
+                a = a.with_position(winit::dpi::PhysicalPosition::new(x + (sw - w) / 2, y + if glass { (sh / 5).min(sh - h) } else { (sh - h) / 2 })).with_inner_size(winit::dpi::PhysicalSize::new(w, h));
             }
         }
         #[cfg(feature = "drive")]
@@ -571,7 +588,7 @@ impl Main {
         let gpu = Gpu::new()?;
         let size = window.inner_size();
         let e = |e: windows::core::Error| format!("window: {}", e.message());
-        let chain = unsafe {
+        let (chain, over) = unsafe {
             let adapter = gpu.dev.cast::<IDXGIDevice1>().and_then(|d| d.GetAdapter()).map_err(e)?;
             let factory: IDXGIFactory2 = adapter.GetParent().map_err(e)?;
             let d = DXGI_SWAP_CHAIN_DESC1 {
@@ -581,17 +598,31 @@ impl Main {
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT,
                 BufferCount: 2,
-                Scaling: DXGI_SCALING_NONE,
+                Scaling: if glass { DXGI_SCALING_STRETCH } else { DXGI_SCALING_NONE },
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                AlphaMode: if glass { DXGI_ALPHA_MODE_PREMULTIPLIED } else { DXGI_ALPHA_MODE_IGNORE },
                 ..Default::default()
             };
-            let c = factory.CreateSwapChainForHwnd(&gpu.dev, handle, &d, None, None).map_err(e)?;
+            let (c, over) = if glass {
+                let c = factory.CreateSwapChainForComposition(&gpu.dev, &d, None).map_err(e)?;
+                let show = || {
+                    let comp: IDCompositionDevice = DCompositionCreateDevice(&gpu.dev.cast::<IDXGIDevice>()?)?;
+                    let (target, visual) = (comp.CreateTargetForHwnd(handle, true)?, comp.CreateVisual()?);
+                    visual.SetContent(&c)?;
+                    target.SetRoot(&visual)?;
+                    comp.Commit()?;
+                    windows::core::Result::Ok((comp, target, visual))
+                };
+                let over = show().map_err(e)?;
+                (c, Some(over))
+            } else {
+                (factory.CreateSwapChainForHwnd(&gpu.dev, handle, &d, None, None).map_err(e)?, None)
+            };
             let _ = factory.MakeWindowAssociation(handle, DXGI_MWA_NO_ALT_ENTER);
             if let Ok(d) = gpu.dev.cast::<IDXGIDevice1>() {
                 let _ = d.SetMaximumFrameLatency(1);
             }
-            c
+            (c, over)
         };
         let corners = DWMWCP_DONOTROUND;
         let _ = unsafe { DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4) };
@@ -606,7 +637,7 @@ impl Main {
             app.pick = Some(s.folder.clone()).filter(|f| !f.is_empty());
         }
         app.system_dark = window.theme() != Some(winit::window::Theme::Light);
-        Ok(Shell { window, gpu, chain, back: None, painter, input, app, painted: None })
+        Ok(Shell { window, gpu, chain, glass: over, back: None, painter, input, app, painted: None })
     }
 }
 
@@ -641,12 +672,15 @@ impl Shell {
             self.painter.put(editor::VIEW, srv);
         }
         let p = pal();
-        let c = p.paper.to_array().map(|v| v as f32 / 255.0);
+        let c = if self.glass.is_some() { [0.0; 4] } else { p.paper.to_array().map(|v| v as f32 / 255.0) };
         unsafe { self.gpu.ctx.ClearRenderTargetView(&back.rtv, &c) };
         self.painter.draw(back, &shapes, out.textures_delta, out.pixels_per_point)?;
         if self.painted != Some(p) {
             self.painted = Some(p);
-            title_bar(hwnd(&self.window));
+            // Windows would draw a line around the see-through part.
+            if self.glass.is_none() {
+                title_bar(hwnd(&self.window));
+            }
         }
         Ok(out.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay))
     }
@@ -659,7 +693,7 @@ impl Shell {
     /// Remembers where the window was.
     fn leave(&mut self) {
         self.app.save_work();
-        let small = self.app.page == Page::Switch;
+        let small = self.app.page.small();
         let b = &mut self.app.set.browser;
         if !small {
             b.maximized = self.window.is_maximized();
@@ -771,6 +805,11 @@ impl ApplicationHandler<Wake> for Main {
             s.window.request_redraw();
         }
         match e {
+            // It folds up first.
+            WindowEvent::CloseRequested | WindowEvent::Focused(false) if s.app.page == Page::Search => {
+                s.app.search.leave(self.ctx.time());
+                s.window.request_redraw();
+            }
             WindowEvent::CloseRequested => {
                 s.leave();
                 el.exit();

@@ -13,6 +13,7 @@ use windows::core::{HSTRING, w};
 pub const PLAYER_CLASS: &str = "SlabPlayer";
 pub const UI_CLASS: &str = "SlabInterface";
 pub const SWITCH_CLASS: &str = "SlabSwitcher";
+pub const SEARCH_CLASS: &str = "SlabSearch";
 const MARK: usize = 0x5B1A_B001;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,6 +173,7 @@ pub fn command(a: &[String]) -> Option<Ask> {
         "previouswallpaper" | "previous" => Ask::Do(Action::Previous),
         "screenshot" => Ask::Do(Action::Screenshot),
         "openswitcher" => Ask::Do(Action::Switcher),
+        "opensearch" => Ask::Do(Action::Search),
         "openplaylist" => Ask::Show { screen, what: Action::Playlist(value("-playlist")?) },
         "openprofile" => Ask::Do(Action::Profile(value("-profile")?)),
         "closewallpaper" if value("-location").is_some() => Ask::CloseWindows,
@@ -206,6 +208,7 @@ mod tests {
         assert_eq!(c("pause"), Some(Ask::Pause(Some(true))));
         assert_eq!(c("openPlaylist -playlist Night -monitor 1"), Some(Ask::Show { screen: Some("1".into()), what: Action::Playlist("Night".into()) }));
         assert_eq!(c("openSwitcher"), Some(Ask::Do(Action::Switcher)));
+        assert_eq!(c("openSearch"), Some(Ask::Do(Action::Search)));
         assert_eq!(c("openWallpaper"), None);
         assert_eq!(c("nonsense"), None);
         let values = serde_json::from_str(r#"{"rate":2}"#).unwrap();

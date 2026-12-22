@@ -14,7 +14,8 @@ Status: **built, version 1.2.0** (December 2026).
 - After five minutes of standing still a wallpaper keeps only its last picture and gives the rest of its memory back. It loads anew behind that picture when it may run again or a setting changes. Videos go on where they stopped; scenes and web pages start from the beginning, but keep what they stored.
 - Reacts to sound and mouse, shows the playing song.
 - Editor for scenes, with all 57 effects. Publishing is left to WE ("Edit in Wallpaper Engine" button).
-- Quick switcher (`Ctrl+Alt+S`): a small window with search, sorting and the cards. Its own process (`--switch`), gone when closed.
+- Quick switcher (`Ctrl+Alt+S`): a small window with search, sorting and the cards. Its own process (`--switch`), gone when closed. Arrow keys and pointer share one highlight.
+- Search box (`Ctrl+Alt+F`): type a name, Enter shows the wallpaper. Its own process (`--search`) and see-through window (`ui/search.rs`). Names that start with the words come first, then words in the name, then tags. What the library hides stays hidden. Settings from before get the hotkey once, unless it is taken.
 - Themes (Settings, Look): five dark and five light ones, an accent color of your own, and a maker for new ones (background, text, accent; the rest follows from these). Dark, light or like Windows picks between the chosen dark and light theme.
 - Icons scatter into pixels and gather into the next one when a state changes, and scatter once when a plain icon button is clicked (`morph` in `kit.rs`, from the user's own website). Nothing moves on its own, and `Movement in this window` switches it off.
 - Tray icon, hotkeys, screensaver, own picture as Windows background, icon hiding.
@@ -38,6 +39,7 @@ Not there: application (.exe) wallpapers, RGB lighting, phone app, shadows, choo
 | no argument | Interface. Starts the player if it is not running. Closing it frees all its memory |
 | `--player` | The wallpaper itself |
 | `--switch` | Quick switcher |
+| `--search` | Search box |
 | `/s`, `/p <window>`, `/c` | Screensaver, its preview, its settings |
 | `-control <command>` | `status`, `getWallpaper`, `openWallpaper -file`, `openPlaylist -playlist`, `screenshot`, `quit` and more |
 | `--install`, `--uninstall` | Copies itself to the user folder and back out, without a word |

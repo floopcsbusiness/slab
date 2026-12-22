@@ -408,7 +408,8 @@ impl Host {
                 self.change(s);
             }
             Action::Open => crate::open_interface(),
-            Action::Switcher => crate::open_switcher(),
+            Action::Switcher => crate::toggle(control::SWITCH_CLASS, "--switch"),
+            Action::Search => crate::toggle(control::SEARCH_CLASS, "--search"),
             Action::Screensaver => crate::spawn(&["/s"]),
             Action::Screenshot => self.screenshot(),
             Action::Wallpaper(folder) => self.assign(screen, Show { wallpaper: folder, ..Default::default() }),

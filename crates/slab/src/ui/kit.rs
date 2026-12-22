@@ -117,6 +117,8 @@ pub const SLIDE: Curve = Curve(0.65, 0.0, 0.15, 1.0);
 pub const RISE: Curve = Curve(0.22, 0.7, 0.2, 1.0);
 pub const SPRING: Curve = Curve(0.34, 1.56, 0.64, 1.0);
 pub const EASE: Curve = Curve(0.0, 0.0, 0.58, 1.0);
+/// Goes a little too far and comes back.
+pub const SOFT: Curve = Curve(0.3, 1.3, 0.5, 1.0);
 
 impl Curve {
     pub fn at(self, x: f32) -> f32 {
@@ -174,6 +176,11 @@ pub fn kick(ctx: &Context, id: Id, from: f32, to: f32, secs: f32) {
         let m = Move { from, to, start: ctx.time(), secs };
         ctx.data_mut(|d| d.insert_temp(id, m));
     }
+}
+
+/// From 0 to 1 after a moment that is known. At its end right away when nothing should move.
+pub fn since(ctx: &Context, start: f64, late: f32, secs: f32, curve: Curve) -> f32 {
+    progress(ctx, Move { from: 0.0, to: 1.0, start: start + late as f64, secs: if NOW.get().1 { secs } else { 0.0 } }, curve)
 }
 
 /// From 0 to 1 after something appeared. Starts over when it was away for a moment.
@@ -284,6 +291,7 @@ pub const EYE: Icon = ".........|..#####..|.#.....#.|#...#...#|#..###..#|#...#..
 pub const EYE_OFF: Icon = "#........|.#.####..|.##....#.|#..#....#|#...#...#|#....#..#|.#....##.|..####.#.|........#";
 pub const WINDOW: Icon = ".........|#########|#########|#.......#|#.......#|#.......#|#.......#|#########|.........";
 pub const CLOCK: Icon = "..#####..|.#..#..#.|#...#...#|#...#...#|#...###.#|#.......#|#.......#|.#.....#.|..#####..";
+pub const ENTER: Icon = ".......##|.......##|.......##|..#....##|.##....##|#########|#########|.##......|..#......";
 const MOON: Icon = "...####..|..####...|.####....|.####....|.####....|.#####..#|..#######|...#####.|.........";
 const SUN: Icon = "....#....|.#.....#.|...###...|..#####..|#.#####.#|..#####..|...###...|.#.....#.|....#....";
 
@@ -912,9 +920,9 @@ mod tests {
 
     #[test]
     fn icons_are_nine_by_nine() {
-        let all: [Icon; 32] = [
+        let all: [Icon; 33] = [
             PLAY, PAUSE, STOP, NEXT, PREVIOUS, SOUND, MUTE, STAR, STAR_OFF, FOLDER, TRASH, PLUS, CLOSE, CHECK, SEARCH, DOWN, UP, LINK, PENCIL, SCREEN, REFRESH, UNDO, REDO, PICTURE, KEYS,
-            LIST, EYE, EYE_OFF, WINDOW, CLOCK, MOON, SUN,
+            LIST, EYE, EYE_OFF, WINDOW, CLOCK, ENTER, MOON, SUN,
         ];
         for i in all {
             assert!(i.split('|').count() == 9 && i.split('|').all(|r| r.len() == 9 && r.bytes().all(|b| b == b'.' || b == b'#')), "{i}");
