@@ -2,7 +2,7 @@
 
 An original wallpaper player for Windows, in Rust, that plays the Wallpaper Engine (WE) library already on this PC. It has its own name, interface, icons and code. No WE code or files are copied: SLAB reads the installed WE folder in place, so WE has to stay installed in Steam. It does not have to run.
 
-Status: **built, version 1.1.0** (December 2026).
+Status: **built, version 1.2.0** (December 2026).
 
 ## What it does
 
@@ -11,6 +11,7 @@ Status: **built, version 1.1.0** (December 2026).
 - Workshop: browse, subscribe, unsubscribe.
 - Playlists with timer, order and 27 transitions.
 - Rules for pausing, muting or stopping: focused, maximized or full screen window, sound, battery, screen asleep, single programs.
+- After five minutes of standing still a wallpaper keeps only its last picture and gives the rest of its memory back. It loads anew behind that picture when it may run again or a setting changes. Videos go on where they stopped; scenes and web pages start from the beginning, but keep what they stored.
 - Reacts to sound and mouse, shows the playing song.
 - Editor for scenes, with all 57 effects. Publishing is left to WE ("Edit in Wallpaper Engine" button).
 - Quick switcher (`Ctrl+Alt+S`): a small window with search, sorting and the cards. Its own process (`--switch`), gone when closed.
@@ -81,7 +82,23 @@ Known gaps: camera shake and light strength are estimates. The particle rule `ma
 | A scene | 1.8%, 21 MB | 1.9%, 38 MB |
 | Another scene | 1.0%, 20 MB | 1.3%, 24 MB |
 | A video | 2.0 to 2.3%, 58 to 74 MB | 3.5%, 80 MB |
-| Interface open, idle | 0.03%, about 3% while the chosen wallpaper has an animated preview, 27 to 32 MB | 17 to 21%, 262 MB |
+| Interface open, idle | 0.02%, about 1% while the chosen wallpaper has an animated preview, 27 to 32 MB | 17 to 21%, 262 MB |
+
+Version 1.2.0 against 1.1.0 at 2560x1440 and 60 fps. At 30 fps it is about half the processor time and the same memory, except for videos, which have their own frame rate:
+
+| | 1.1.0 | 1.2.0 |
+|---|---|---|
+| 4K scene whose script turns hundreds of bones | 97%, 47 MB | 23%, 30 MB |
+| Scene with many 3D models | 13.7%, 100 MB | 13.5%, 39 MB |
+| Light scene | 3.3%, 21 MB | 3.4%, 20 MB |
+| Particles | 8.8%, 26 MB | 8.7%, 26 MB |
+| Scenes with scripts and text | 6.3 to 9.0%, 18 to 29 MB | the same |
+| Video, 4K video | 1.9%, 43 MB and 3.1%, 69 MB | the same |
+| Web page | about 12%, 115 to 135 MB | the same |
+| Any of them paused | about 0.05%, same memory | the same for five minutes, then 12 to 34 MB |
+| Interface, pointer on a second animated preview | 115% | 2.3% |
+
+Memory is the private working set, what really is in RAM for this program alone. The private bytes Task Manager can show are far higher, because graphics drivers reserve room they never fill. About 20 MB is the floor once Direct3D runs.
 
 ## Not tested
 
