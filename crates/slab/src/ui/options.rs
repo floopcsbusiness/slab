@@ -336,6 +336,18 @@ impl App {
         ui.add_space(6.0);
         let g = &mut self.set.general;
         switch(ui, &mut g.motion, "Movement in this window");
+        if g.motion && self.motion {
+            switch(ui, &mut g.look_burst, "Particles when the look changes");
+        }
+        if g.motion && self.motion && g.look_burst {
+            labelled(ui, "Seconds a new look takes", |ui| {
+                ui.set_max_width(260.0);
+                let mut s = g.look_seconds as f64;
+                if slider(ui, &mut s, burst::SECONDS, 0.1, Some(1.4), "Seconds a new look takes").changed() {
+                    g.look_seconds = s as f32;
+                }
+            });
+        }
         if !self.motion {
             text(ui, "Windows is set to show no animations, so nothing moves here either.", 12.0, pal().soft);
         }

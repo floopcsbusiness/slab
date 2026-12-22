@@ -747,11 +747,11 @@ impl Shell {
         self.painter.draw(onto, &shapes, out.textures_delta, out.pixels_per_point)?;
         if let (Some(b), Some(t)) = (&self.burst, step) {
             b.draw(&self.gpu, &self.painter.blend, back, t, out.pixels_per_point, p.paper, p.accent);
-        } else if app.worn() != worn && !making && motion() && self.glass.is_none() {
+        } else if app.worn() != worn && !making && motion() && app.set.general.look_burst && self.glass.is_none() {
             // This picture still has the old look.
             let click = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.content_rect().center());
             let cache = engine::shader::Cache { dir: Some(settings::cache().join("shaders")) };
-            match burst::Burst::new(&self.gpu, &cache, back, p.paper, p.accent, click) {
+            match burst::Burst::new(&self.gpu, &cache, back, p.paper, p.accent, click, app.set.general.look_seconds) {
                 Ok(b) => self.burst = Some(b),
                 Err(e) => crate::log(&format!("interface: {e}")),
             }

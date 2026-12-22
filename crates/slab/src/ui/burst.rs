@@ -8,7 +8,9 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::s;
 
-/// All of it, in seconds, and when the ball bursts. The shaders know the second one.
+/// What can be chosen for how long it takes.
+pub const SECONDS: std::ops::RangeInclusive<f64> = 0.4..=4.0;
+/// All of it at its normal speed, in seconds, and when the ball bursts. The shaders know the second one.
 const TIME: f32 = 1.4;
 const BOOM: f32 = 0.72;
 /// Particles that belong to nothing: they fill the ball and fly off.
@@ -162,19 +164,22 @@ pub struct Burst {
     click: Pos2,
     /// The first picture of a new look takes longest, so the time only runs from the one after it.
     began: Option<f64>,
+    /// How much faster than normal.
+    speed: f32,
     pictures: u32,
 }
 
 impl Burst {
     /// `shown` is the window as it is now.
-    pub fn new(gpu: &Gpu, cache: &Cache, shown: &Target, paper: Color32, accent: Color32, click: Pos2) -> Result<Self> {
+    pub fn new(gpu: &Gpu, cache: &Cache, shown: &Target, paper: Color32, accent: Color32, click: Pos2, seconds: f32) -> Result<Self> {
+        let speed = TIME / seconds.clamp(*SECONDS.start() as f32, *SECONDS.end() as f32);
         let make = || gpu.target(shown.w, shown.h, DXGI_FORMAT_B8G8R8A8_UNORM, true);
         let (program, before, after) = (Program::new(gpu, cache)?, make()?, make()?);
         unsafe {
             gpu.ctx.CopySubresourceRegion(&before.tex, 0, 0, 0, 0, &shown.tex, 0, None);
             gpu.ctx.GenerateMips(&before.srv);
         }
-        Ok(Self { program, before, after, paper, accent, click, began: None, pictures: 0 })
+        Ok(Self { program, before, after, paper, accent, click, began: None, speed, pictures: 0 })
     }
 
 
@@ -184,7 +189,7 @@ impl Burst {
         if self.pictures == 1 {
             return Some(0.0);
         }
-        let t = (now - *self.began.get_or_insert(now)) as f32;
+        let t = (now - *self.began.get_or_insert(now)) as f32 * self.speed;
         (t < TIME).then_some(t)
     }
 
@@ -247,7 +252,7 @@ mod tests {
 
     #[test]
     fn shaders_compile_and_agree() {
-        assert!(SHARED.contains(&format!("BOOM = {BOOM};")) && BOOM < TIME && TIME <= 1.5);
+        assert!(SHARED.contains(&format!("BOOM = {BOOM};")) && BOOM < TIME);
         let cache = Cache { dir: None };
         for (code, target) in [(PIECE, s!("vs_5_0")), (FULL, s!("vs_5_0")), (DOT, s!("ps_5_0")), (SKY, s!("ps_5_0"))] {
             cache.compile(&format!("{SHARED}{code}"), target).unwrap();

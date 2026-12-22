@@ -50,6 +50,9 @@ pub struct General {
     /// dark, light or system
     pub theme: String,
     pub motion: bool,
+    /// The window changes into another look with particles, and how long that takes.
+    pub look_burst: bool,
+    pub look_seconds: f32,
     /// Steam's folder; empty to find it.
     pub steam: String,
     pub folders: Vec<String>,
@@ -79,6 +82,8 @@ impl Default for General {
             autostart: false,
             theme: "dark".into(),
             motion: true,
+            look_burst: true,
+            look_seconds: 1.4,
             steam: String::new(),
             folders: Vec::new(),
             media: true,
