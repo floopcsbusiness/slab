@@ -1,0 +1,10 @@
+@echo off
+rem Builds everything and packs it into one file to give away: SlabSetup.exe
+cd /d "%~dp0"
+cargo build --release || exit /b 1
+if not exist target\dist mkdir target\dist
+copy /y target\release\slab.exe target\dist >nul || exit /b 1
+copy /y target\release\slab-steam.exe target\dist >nul || exit /b 1
+for /d %%d in (target\release\build\steamworks-sys-*) do if exist "%%d\out\steam_api64.dll" copy /y "%%d\out\steam_api64.dll" target\dist >nul
+start "" /b /wait target\dist\slab.exe --pack "%~dp0SlabSetup.exe" || exit /b 1
+echo Done: %~dp0SlabSetup.exe

@@ -38,6 +38,8 @@ fn main() {
         "--switch" => player_window().and_then(|_| ui::run(ui::Page::Switch)),
         "--install" => install::install(),
         "--uninstall" => install::uninstall(),
+        "--pack" => a.get(1).map_or(Err("which file?".into()), |f| install::pack(f.as_ref())),
+        "" if install::is_setup() => install::setup(),
         "-control" | "--control" => command(&a[1..]),
         // Windows starts screensavers with /s, /p <window> and /c, sometimes as /p:<window>.
         s if s.starts_with("/c") => ui::run(ui::Page::Settings),

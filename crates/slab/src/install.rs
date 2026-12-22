@@ -1,6 +1,7 @@
 //! Puts the program where Windows expects programs, and takes it away again. Only touches the user's own folders.
 use crate::control;
 use formats::Result;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -8,12 +9,15 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED, IPersistFile};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{IDOK, MB_ICONERROR, MB_ICONQUESTION, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MessageBoxW, PostMessageW, WM_CLOSE};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 const ENTRY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Slab");
 /// Everything that belongs to the program besides itself.
 const PARTS: [&str; 2] = ["slab-steam.exe", "steam_api64.dll"];
+/// The last bytes of a setup file, which is the program with its parts behind it: program, parts, length of each part, mark.
+const MARK: &[u8; 16] = b"SLAB SETUP FILE1";
+const END: usize = PARTS.len() * 8 + MARK.len();
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\Slab")
@@ -21,6 +25,65 @@ fn home() -> PathBuf {
 
 pub fn is_installed(exe: &Path) -> bool {
     exe.parent().is_some_and(|p| p == home())
+}
+
+fn join(program: &[u8], parts: &[Vec<u8>; PARTS.len()]) -> Vec<u8> {
+    let mut all = program.to_vec();
+    parts.iter().for_each(|p| all.extend(p));
+    parts.iter().for_each(|p| all.extend((p.len() as u64).to_le_bytes()));
+    all.extend(MARK);
+    all
+}
+
+/// The program and its parts out of a setup file.
+fn split(all: &[u8]) -> Option<(&[u8], [&[u8]; PARTS.len()])> {
+    let (mut rest, end) = all.split_at_checked(all.len().checked_sub(END)?)?;
+    let sizes = end.strip_suffix(MARK)?;
+    let mut parts = [&[][..]; PARTS.len()];
+    for (part, size) in parts.iter_mut().zip(sizes.chunks_exact(8)).rev() {
+        let size = usize::try_from(u64::from_le_bytes(size.try_into().ok()?)).ok()?;
+        (rest, *part) = rest.split_at_checked(rest.len().checked_sub(size)?)?;
+    }
+    Some((rest, parts))
+}
+
+fn read(p: &Path) -> Result<Vec<u8>> {
+    std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// Whether this is a setup file, which has everything in it.
+pub fn is_setup() -> bool {
+    let mark = || {
+        let mut f = std::fs::File::open(std::env::current_exe()?)?;
+        f.seek(SeekFrom::End(-(MARK.len() as i64)))?;
+        let mut b = [0; MARK.len()];
+        f.read_exact(&mut b).map(|_| b)
+    };
+    mark().is_ok_and(|b: [u8; MARK.len()]| b == *MARK)
+}
+
+/// Writes one file that installs everything, from this program and the parts next to it.
+pub fn pack(to: &Path) -> Result<()> {
+    if is_setup() {
+        return Err("this is a setup file already".into());
+    }
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let parts = PARTS.map(|p| read(&own.with_file_name(p)));
+    let [a, b] = parts;
+    std::fs::write(to, join(&read(&own)?, &[a?, b?])).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// What a double click on the setup file does.
+pub fn setup() -> Result<()> {
+    let say = |s: &str, how| unsafe { MessageBoxW(None, &HSTRING::from(s), w!("SLAB Setup"), how | MB_SETFOREGROUND) };
+    let there = crate::settings::find_steam().and_then(|s| formats::steam::Library::locate(&s).assets()).is_some();
+    let hint = if there { "" } else { "\n\nWallpaper Engine was not found on this PC. SLAB plays its wallpapers and needs it installed in Steam." };
+    let ask = format!("Install SLAB {}?\n\nIt is installed for you only and needs no administrator. A version that is already there is replaced, and your settings stay.{hint}", env!("CARGO_PKG_VERSION"));
+    if say(&ask, MB_OKCANCEL | if there { MB_ICONQUESTION } else { MB_ICONWARNING }) != IDOK {
+        return Ok(());
+    }
+    let done = install().and_then(|_| std::process::Command::new(home().join("slab.exe")).spawn().map(|_| ()).map_err(|e| e.to_string()));
+    done.inspect_err(|e| _ = say(&format!("SLAB could not be installed.\n\n{e}"), MB_ICONERROR))
 }
 
 fn shortcut() -> Result<PathBuf> {
@@ -57,15 +120,28 @@ fn stop() -> Result<()> {
 
 pub fn install() -> Result<()> {
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (from, to) = (own.parent().ok_or("no folder")?, home());
+    let to = home();
     let target = to.join("slab.exe");
     if !is_installed(&own) {
+        let all = read(&own)?;
+        // Whatever is wrong with the file shows before anything is changed.
+        let packed = if is_setup() { Some(split(&all).ok_or("the setup file is damaged")?) } else { None };
         stop()?;
         std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
-        let copy = |a: &Path, b: &Path| std::fs::copy(a, b).map(|_| ()).map_err(|e| format!("{}: {e}", b.display()));
-        copy(&own, &target)?;
-        for p in PARTS.iter().filter(|p| from.join(p).is_file()) {
-            copy(&from.join(p), &to.join(p))?;
+        let write = |b: &[u8], to: &Path| std::fs::write(to, b).map_err(|e| format!("{}: {e}", to.display()));
+        match packed {
+            Some((program, parts)) => {
+                write(program, &target)?;
+                for (name, part) in PARTS.iter().zip(parts) {
+                    write(part, &to.join(name))?;
+                }
+            }
+            None => {
+                write(&all, &target)?;
+                for p in PARTS.map(|p| own.with_file_name(p)).iter().filter(|p| p.is_file()) {
+                    write(&read(p)?, &to.join(p.file_name().unwrap_or_default()))?;
+                }
+            }
         }
         // Screensavers are ordinary programs with another ending. A second name costs no space.
         let saver = to.join("SLAB.scr");
@@ -147,4 +223,24 @@ pub fn saver_active() -> bool {
     let mut n = size_of_val(&b) as u32;
     let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!(r"Control Panel\Desktop"), w!("SCRNSAVE.EXE"), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr().cast()), Some(&mut n)) };
     r.is_ok() && String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]).to_lowercase().ends_with(r"\slab.scr")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_file() {
+        let parts = [b"steam helper".to_vec(), b"library".to_vec()];
+        let all = join(b"program", &parts);
+        assert_eq!(split(&all), Some((&b"program"[..], [&parts[0][..], &parts[1][..]])));
+        // An ordinary program, a cut one, and one whose sizes cannot be true.
+        assert_eq!(split(b"program"), None);
+        assert_eq!(split(&all[..all.len() - 1]), None);
+        assert_eq!(split(&all[10..]), None);
+        let mut wrong = all.clone();
+        let at = wrong.len() - END;
+        wrong[at..at + 8].fill(0xFF);
+        assert_eq!(split(&wrong), None);
+    }
 }
