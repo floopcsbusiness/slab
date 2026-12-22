@@ -39,7 +39,7 @@ use windows::core::{BOOL, Interface};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::platform::windows::WindowAttributesExtWindows;
+use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId};
 
@@ -523,6 +523,8 @@ impl Main {
             .with_min_inner_size(winit::dpi::LogicalSize::new(980.0, 620.0))
             .with_inner_size(winit::dpi::LogicalSize::new(1360.0, 860.0))
             .with_class_name(UI_CLASS)
+            .with_window_icon(winit::window::Icon::from_resource(1, None).ok())
+            .with_taskbar_icon(winit::window::Icon::from_resource(1, Some(winit::dpi::PhysicalSize::new(48, 48))).ok())
             .with_maximized(b.maximized);
         let [x, y, w, h] = b.window;
         let visible = |s: &crate::screens::Screen| x + w - 100 > s.rect[0] && x + 100 < s.rect[0] + s.rect[2] && y >= s.rect[1] && y + 60 < s.rect[1] + s.rect[3];
