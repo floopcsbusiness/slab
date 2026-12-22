@@ -674,8 +674,10 @@ impl ApplicationHandler<Wake> for Main {
         }
     }
 
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+    fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
         if let (StartCause::ResumeTimeReached { .. }, Some(s)) = (cause, &self.shell) {
+            // A minimised window is never asked to draw, and a time that has passed would keep waking us.
+            el.set_control_flow(ControlFlow::Wait);
             s.window.request_redraw();
         }
     }
@@ -694,7 +696,8 @@ impl ApplicationHandler<Wake> for Main {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
         let Some(s) = &mut self.shell else { return };
-        if s.input.on_window_event(&s.window, &e).repaint {
+        // Drawing is itself an event that egui answers with "draw again", which would never end.
+        if s.input.on_window_event(&s.window, &e).repaint && !matches!(e, WindowEvent::RedrawRequested) {
             s.window.request_redraw();
         }
         match e {
