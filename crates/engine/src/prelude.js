@@ -255,7 +255,7 @@ const Boned = base => class extends base {
 	setLocalBoneAngles(b, a) {
 		// Some scenes do this for hundreds of bones in every frame, so the matrices are left to the host.
 		const v = a instanceof Vec3 ? a : new Vec3(a);
-		host.turnBone(this._[1], bone(this, b), v.x, v.y, v.z);
+		host.turnBone(this._[1], bone(this, b), +v.x, +v.y, +v.z);
 	}
 	getLocalBoneOrigin(b) { return this.getLocalBoneTransform(b).translation(); }
 	setLocalBoneOrigin(b, o) { const t = this.getLocalBoneTransform(b); t.translation(o); this.setLocalBoneTransform(b, t); }

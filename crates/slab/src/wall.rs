@@ -60,6 +60,8 @@ pub struct Setup {
     pub volume: f32,
     pub media: bool,
     pub screensaver: bool,
+    /// Where a video starts, in seconds.
+    pub from: f64,
     /// Folder for things that can be made again.
     pub cache: PathBuf,
     /// Folder for what scripts remember.
@@ -116,8 +118,8 @@ pub enum News {
     /// Loaded and ready to be shown. Says whether it wants to know about music.
     Ready { music: bool },
     Shown,
-    /// Stood still for long and only kept its last picture. It has to be started anew to move again.
-    Asleep,
+    /// Stood still for long and only kept its last picture. It has to be started anew to move again. `at` is where a video was.
+    Asleep { at: f64 },
     Failed(String),
     /// Something went wrong without stopping the wallpaper.
     Problem(String),
@@ -135,6 +137,13 @@ pub struct Wall {
 
 /// A wallpaper that stands still for longer gives its memory back.
 const PATIENCE: Duration = Duration::from_secs(300);
+
+/// How long a web page may load before it is shown as it is.
+const LOADING: Duration = Duration::from_secs(8);
+
+/// What a web page gets for its first picture.
+/// shortcut: a guess, ask the page when it has drawn if some still start black
+const PAINTING: Duration = Duration::from_millis(400);
 
 /// How many wallpapers have not finished cleaning up.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -278,12 +287,17 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
     let mut p = Player::load(setup, report)?;
     // The first picture is ready before the window appears.
     p.frame(0.0)?;
+    p.await_pages()?;
     report(News::Ready { music: p.wants_music() });
     let timer = unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }.map_err(|e| e.to_string())?;
     let (mut running, mut last, mut due) = (true, Instant::now(), Instant::now());
     // When to give up waiting for the pause to end.
     let mut bed = None;
     loop {
+        // Before reading the orders: it also takes the message that announces them.
+        if pump() {
+            report(News::Closed);
+        }
         for order in inbox.try_iter() {
             match order {
                 Order::Quit => {
@@ -304,9 +318,6 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
                 order => p.obey(order)?,
             }
         }
-        if pump() {
-            report(News::Closed);
-        }
         if p.outputs.iter().any(|o| !o.window.alive()) {
             return Err("the desktop took the wallpaper with it".into());
         }
@@ -325,9 +336,11 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
         if !active && bed.is_some_and(|b| b <= Instant::now()) {
             bed = None;
             match p.doze() {
-                Ok(()) => report(News::Asleep),
+                Ok(at) => report(News::Asleep { at }),
                 Err(e) => report(News::Problem(format!("does not fall asleep: {e}"))),
             }
+            // Orders may have come meanwhile.
+            continue;
         }
         let next = if active { Some(due) } else { bed };
         let wait = next.map_or(Duration::MAX, |t| t.saturating_duration_since(Instant::now()));
@@ -440,9 +453,30 @@ impl<'a> Player<'a> {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
+            if setup.from > 0.0 {
+                v.seek(setup.from);
+                while (v.seeking() || !v.update(&p.gpu)?) && t.elapsed() < Duration::from_secs(15) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
         }
         p.settle();
         Ok(p)
+    }
+
+    /// Waits until web pages have loaded, know their settings and had time to draw.
+    fn await_pages(&mut self) -> Result<()> {
+        let mut until = Instant::now() + LOADING;
+        let mut loaded = false;
+        while matches!(self.content, Content::Web(_)) && Instant::now() < until {
+            pump();
+            self.frame(0.0)?;
+            if !loaded && matches!(&self.content, Content::Web(pages) if pages.iter().all(Web::ready)) {
+                (loaded, until) = (true, Instant::now() + PAINTING);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
     }
 
     fn number(&self, key: &str, default: f64) -> f32 {
@@ -785,9 +819,10 @@ impl<'a> Player<'a> {
         Ok(all)
     }
 
-    /// Keeps only what is on the screen. The window goes on showing it.
-    fn doze(&mut self) -> Result<()> {
+    /// Keeps only what is on the screen. The window goes on showing it. Returns where a video was.
+    fn doze(&mut self) -> Result<f64> {
         self.close();
+        let at = if let Content::Video(v) = &self.content { v.time() } else { 0.0 };
         let rest = if let Content::Web(pages) = &self.content {
             // Hidden pages draw nothing.
             pages.iter().for_each(|w| w.pause(true, false));
@@ -808,13 +843,13 @@ impl<'a> Player<'a> {
             let own = match &self.content {
                 Content::Scene(s) => s.world.borrow().ortho.unwrap_or(self.outputs[0].spot.canvas.map(|v| v as f32)),
                 Content::Video(v) => v.target().map(|t| [t.w as f32, t.h as f32]).ok_or("no picture")?,
-                _ => return Ok(()),
+                _ => return Ok(at),
             };
             Content::Asleep(vec![self.picture().ok_or("no picture")?], own)
         };
         self.content = rest;
         self.gpu.trim();
-        Ok(())
+        Ok(at)
     }
 
     fn close(&mut self) {
@@ -850,6 +885,7 @@ mod tests {
             volume: 0.0,
             media: false,
             screensaver: false,
+            from: 0.0,
             cache: dir.join("cache"),
             storage: dir.join("storage"),
         };

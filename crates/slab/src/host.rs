@@ -101,8 +101,8 @@ struct Playing {
     informed: bool,
     /// Last orders, so they are only given when something changes.
     told: Option<(bool, bool)>,
-    /// Only shows its last picture, see `News::Asleep`.
-    asleep: bool,
+    /// Only shows its last picture, see `News::Asleep`. Holds where a video was.
+    asleep: Option<f64>,
     volume: f32,
 }
 
@@ -472,7 +472,9 @@ impl Host {
                 p.wall.tell(Order::User(changes.clone()));
             }
             for i in 0..self.areas.len() {
-                if self.areas[i].shown.as_ref().is_some_and(|p| p.asleep && p.folder == folder) {
+                // One that is on its way has just been told.
+                let a = &self.areas[i];
+                if a.coming.is_none() && a.shown.as_ref().is_some_and(|p| p.asleep.is_some() && p.folder == folder) {
                     self.load(i, folder.clone());
                 }
             }
@@ -667,7 +669,7 @@ impl Host {
         };
         let current = a.coming.as_ref().or(a.shown.as_ref()).map(|p| p.folder.as_str());
         // A sleeping wallpaper starts anew behind its last picture.
-        let wakes = a.coming.is_none() && a.verdict.what < Do::Pause && a.shown.as_ref().is_some_and(|p| p.asleep);
+        let wakes = a.coming.is_none() && a.verdict.what < Do::Pause && a.shown.as_ref().is_some_and(|p| p.asleep.is_some());
         if (current != Some(&folder) || wakes) && a.broken != folder {
             self.load(i, folder);
         }
@@ -706,6 +708,7 @@ impl Host {
             volume: self.volume(Do::Run),
             media: self.settings.general.media,
             screensaver: false,
+            from: 0.0,
             cache: settings::cache(),
             storage: settings::home().join("storage"),
         }
@@ -718,7 +721,7 @@ impl Host {
             let _ = tell.send((id, n));
             let _ = unsafe { PostMessageW(Some(HWND(window as _)), WAKE, WPARAM(0), LPARAM(0)) };
         });
-        Playing { wall, folder, music: false, informed: false, told: None, asleep: false, volume }
+        Playing { wall, folder, music: false, informed: false, told: None, asleep: None, volume }
     }
 
     /// Starts loading a wallpaper while the old one keeps playing.
@@ -728,13 +731,14 @@ impl Host {
         let a = &mut self.areas[i];
         a.coming = None;
         // Changing back before the new one was there.
-        if a.shown.as_ref().is_some_and(|p| p.folder == folder && !p.asleep) {
+        if a.shown.as_ref().is_some_and(|p| p.folder == folder && p.asleep.is_none()) {
             return;
         }
         match loaded {
             Ok(project) => {
                 let spots = a.spots.clone();
-                let setup = self.setup(id, project, &folder, Place::Desktop, spots);
+                let from = a.shown.as_ref().filter(|p| p.folder == folder).and_then(|p| p.asleep).unwrap_or(0.0);
+                let setup = Setup { from, ..self.setup(id, project, &folder, Place::Desktop, spots) };
                 let playing = self.start(setup, folder);
                 self.areas[i].coming = Some(playing);
             }
@@ -804,9 +808,9 @@ impl Host {
                 self.settle(i);
                 desk::changed(self, i);
             }
-            News::Asleep => {
+            News::Asleep { at } => {
                 if let Some(p) = self.areas[i].shown.as_mut().filter(|p| p.wall.id == id) {
-                    p.asleep = true;
+                    p.asleep = Some(at);
                 }
                 // The pause may have ended in this very moment.
                 self.settle(i);

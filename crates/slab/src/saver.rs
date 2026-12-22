@@ -51,6 +51,7 @@ pub fn run(inside: Option<HWND>) -> Result<()> {
             volume: if s.screensaver.sound && inside.is_none() && !s.general.muted { s.general.volume as f32 / 100.0 } else { 0.0 },
             media: false,
             screensaver: true,
+            from: 0.0,
             cache: settings::cache(),
             storage: settings::home().join("storage"),
         };

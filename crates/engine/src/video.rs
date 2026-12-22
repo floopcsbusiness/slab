@@ -184,6 +184,11 @@ impl Video {
         let _ = unsafe { self.engine.SetCurrentTime(to) };
     }
 
+    /// Whether it is still on its way to where `seek` sent it.
+    pub fn seeking(&self) -> bool {
+        unsafe { self.engine.IsSeeking() }.as_bool()
+    }
+
     pub fn time(&self) -> f64 {
         unsafe { self.engine.GetCurrentTime() }
     }
