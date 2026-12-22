@@ -58,6 +58,8 @@ pub struct Draw<'a> {
     pub bones: &'a [f32],
     pub bone_alpha: &'a [f32],
     pub vars: [[f32; 4]; 4],
+    /// Right, up and forward of sprites, if they do not follow the camera.
+    pub orient: Option<[V3; 3]>,
 }
 
 impl Draw<'_> {
@@ -71,6 +73,7 @@ impl Draw<'_> {
             bones: &[],
             bone_alpha: &[],
             vars: [[0.0; 4]; 4],
+            orient: None,
         }
     }
 }
@@ -350,9 +353,12 @@ fn engine_value(s: Sys, f: &Frame, d: &Draw, tex: &[Option<Bound>; SLOTS], out: 
         Sys::Parallax => out(&f.parallax, 2),
         Sys::Screen => out(&f.screen, 3),
         Sys::Eye => out(&f.eye, 3),
-        Sys::ViewRight | Sys::OrientRight => out(&f.right, 3),
-        Sys::ViewUp | Sys::OrientUp => out(&f.up, 3),
-        Sys::ViewForward | Sys::OrientForward => out(&f.forward, 3),
+        Sys::ViewRight => out(&f.right, 3),
+        Sys::ViewUp => out(&f.up, 3),
+        Sys::ViewForward => out(&f.forward, 3),
+        Sys::OrientRight => out(&d.orient.map_or(f.right, |o| o[0]), 3),
+        Sys::OrientUp => out(&d.orient.map_or(f.up, |o| o[1]), 3),
+        Sys::OrientForward => out(&d.orient.map_or(f.forward, |o| o[2]), 3),
         Sys::ViewProj => out(&f.view_proj.0, 4),
         Sys::Ambient => out(&f.ambient, 3),
         Sys::Skylight => out(&f.skylight, 3),

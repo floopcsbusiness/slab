@@ -2,8 +2,8 @@
 use crate::gfx::{Blend, Sampling, Target, Texture};
 use crate::math::{M4, add};
 use crate::pass::{Bound, Draw};
-use crate::render::{CLAMPED, Input, Now, Renderer, Stage, corners};
-use crate::shader::{Combos, Element, SLOTS};
+use crate::render::{CLAMPED, Input, Now, Renderer, Stage, corners, textures};
+use crate::shader::{Combos, Element};
 use crate::world::{Effect, EffectPass, Kind, World};
 use formats::json::{self, Value};
 use formats::mdl::Mdl;
@@ -26,7 +26,7 @@ struct Buffer {
 }
 
 enum Step {
-    Draw { stage: Stage, to: Option<usize>, pass: usize },
+    Draw { stage: Stage, to: Option<usize>, pass: usize, square: bool },
     Copy { from: Option<usize>, to: Option<usize> },
 }
 
@@ -76,6 +76,7 @@ pub struct ImageLayer {
     cache: Option<(usize, Rc<Target>)>,
     kept: Option<(Rc<Target>, u64)>,
     kept_frame: u64,
+    points: Vec<f32>,
 }
 
 fn model_size(model: &Value, given: [f32; 2]) -> [f32; 2] {
@@ -119,7 +120,7 @@ impl Mesh {
     }
 
     fn draw(&self, r: &Renderer, stage: &Stage, padded: bool) -> Result<()> {
-        let layout = stage.pass.program.layout(&r.gpu, "skinned", SKINNED)?;
+        let layout = stage.pass.program.layout(&r.gpu, "skinned", SKINNED, false)?;
         let v = self.padded.as_ref().filter(|_| padded).unwrap_or(&self.vertices);
         unsafe {
             let c = &r.gpu.ctx;
@@ -149,7 +150,7 @@ impl ImageLayer {
                 text = Some(crate::text::Text::new(r, world, i)?);
                 (Value::Null, json::parse(br#"{"shader":"font","blending":"translucent","textures":["$text"]}"#)?)
             }
-            _ => return Err("shapes need a direct effect".into()),
+            _ => (Value::Null, json::parse(br#"{"shader":"genericimage2","blending":"translucent"}"#)?),
         };
         let flag = |k: &str| json::boolean(&model[k]).unwrap_or(false);
         let fullscreen = flag("fullscreen");
@@ -157,6 +158,9 @@ impl ImageLayer {
             world.screen
         } else if flag("projectlayer") {
             world.ortho.unwrap_or(world.screen)
+        } else if o.kind == Kind::Shape {
+            // A square as high as the scene.
+            [world.view_size()[1]; 2]
         } else if let Some(t) = &text {
             t.size
         } else {
@@ -183,6 +187,7 @@ impl ImageLayer {
             cache: None,
             kept: None,
             kept_frame: 0,
+            points: Vec::new(),
         };
         let texture = l.base_texture(r, o.material.textures.first().cloned().flatten());
         let mut uv = [1.0; 2];
@@ -243,6 +248,9 @@ impl ImageLayer {
     }
 
     fn chain(&self, r: &mut Renderer, e: &Effect) -> Result<Chain> {
+        if let Some((folder, _)) = e.file.rsplit_once('/') {
+            r.files.also(folder);
+        }
         let file = r.files.json(&e.file)?;
         let [w, h] = self.pixels();
         let mut c = Chain { steps: Vec::new(), buffers: Vec::new() };
@@ -289,7 +297,7 @@ impl ImageLayer {
                 .collect();
             for m in material["passes"].as_array().into_iter().flatten() {
                 let stage = r.stage(m, e.passes.get(at), &bind, Some(Input::Previous), &self.engine(r), &names)?;
-                c.steps.push(Step::Draw { stage, to: named(&p["target"]), pass: at });
+                c.steps.push(Step::Draw { stage, to: named(&p["target"]), pass: at, square: json::boolean(&p["compose"]).unwrap_or(false) });
             }
         }
         Ok(c)
@@ -325,7 +333,42 @@ impl ImageLayer {
         }
     }
 
+    /// Shapes have no picture. Their effect draws light between four points straight into the scene.
+    fn shape(&mut self, r: &mut Renderer, world: &World, i: usize) -> Result<()> {
+        let o = &world.objects[i];
+        let Some((e, fx)) = o.effects.iter().enumerate().find(|(e, fx)| fx.visible && self.effects[*e].is_some()) else { return Ok(()) };
+        self.sync(e, fx);
+        let Some(settings) = fx.passes.first().map(|p| &p.constants) else { return Ok(()) };
+        let point = |n: usize| settings.get(&format!("point{n}")).map(|v| v.floats()).filter(|v| v.len() > 1).unwrap_or(vec![(n % 3 != 0) as u8 as f32, (n > 1) as u8 as f32]);
+        let points: Vec<f32> = (0..4).flat_map(|n| point(n).into_iter().take(2)).collect();
+        if points != self.points {
+            let at = |n: usize| [(points[n * 2] - 0.5) * self.size[0], (0.5 - points[n * 2 + 1]) * self.size[1], 0.0, points[n * 2], points[n * 2 + 1]];
+            self.quad = r.gpu.static_buffer(&[at(3), at(2), at(0), at(1)], D3D11_BIND_VERTEX_BUFFER)?;
+            self.points = points;
+        }
+        let now = r.now.clone();
+        let (model, mvp) = self.matrices(world, i, &now);
+        let mut d = Draw::new(mvp);
+        (d.model, d.effect_mvp, d.color) = (model, mvp, o.tint());
+        for step in self.effects[e].iter_mut().flat_map(|c| &mut c.steps) {
+            if let Step::Draw { stage, .. } = step {
+                let tex = textures(r, world, stage, None, &[], true);
+                r.to_screen();
+                stage.pass.blend = Blend::Additive;
+                r.changed |= stage.pass.bind(&r.gpu, &now.frame, &d, &tex);
+                r.draw_quad(stage, &self.quad, 0)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn draw(&mut self, r: &mut Renderer, world: &World, i: usize) {
+        if world.objects[i].kind == Kind::Shape {
+            if let Err(e) = self.shape(r, world, i) {
+                r.problem(format!("{}: {e}", world.objects[i].name));
+            }
+            return;
+        }
         if let Err(e) = self.try_draw(r, world, i) {
             r.problem(format!("{}: {e}", world.objects[i].name));
         }
@@ -519,15 +562,13 @@ impl ImageLayer {
                                 let tex = textures(r, world, stage, previous.as_ref(), &bound, false);
                                 let target = chain.buffers[to].target.clone().unwrap();
                                 r.gpu.bind_target(&target, None);
-                                let mut d = Draw::new(M4::IDENTITY);
-                                (d.model, d.effect_mvp, d.effect_proj, d.color) = (layer.model, layer.effect_mvp, layer.effect_proj, layer.color);
-                                if stage.pass.bind(&r.gpu, &now.frame, &d, &tex) {
+                                if stage.pass.bind(&r.gpu, &now.frame, &buffered(&layer), &tex) {
                                     chain.buffers[to].version += 1;
                                     changed = true;
                                 }
                                 r.draw_quad(stage, &r.ndc.buffer.clone(), 0)?;
                             }
-                            Step::Draw { stage, to: None, .. } => {
+                            Step::Draw { stage, to: None, square, .. } => {
                                 let bound: Vec<_> = chain.buffers.iter().map(Buffer::bound).collect();
                                 let tex = textures(r, world, stage, previous.as_ref(), &bound, last);
                                 if last {
@@ -541,8 +582,13 @@ impl ImageLayer {
                                 r.gpu.bind_target(&target, None);
                                 unsafe { r.gpu.ctx.ClearRenderTargetView(&target.rtv, &[0.0; 4]) };
                                 stage.pass.blend = Blend::Normal;
-                                changed |= stage.pass.bind(&r.gpu, &now.frame, &layer, &tex);
-                                r.draw_quad(stage, &self.quad, 4)?;
+                                if *square {
+                                    changed |= stage.pass.bind(&r.gpu, &now.frame, &buffered(&layer), &tex);
+                                    r.draw_quad(stage, &r.ndc.buffer.clone(), 0)?;
+                                } else {
+                                    changed |= stage.pass.bind(&r.gpu, &now.frame, &layer, &tex);
+                                    r.draw_quad(stage, &self.quad, 4)?;
+                                }
                                 if let Some(old) = picture.replace(target) {
                                     r.gpu.release(old);
                                 }
@@ -621,7 +667,7 @@ impl ImageLayer {
             let bound: Vec<_> = chain.buffers.iter().map(Buffer::bound).collect();
             let mut changed = false;
             for step in &mut chain.steps {
-                let Step::Draw { stage, to, .. } = step else { continue };
+                let Step::Draw { stage, to, square, .. } = step else { continue };
                 let mut tex = textures(r, world, stage, None, &bound, false);
                 for (s, input) in stage.slots.iter().enumerate() {
                     if matches!(input, Some(Input::Previous)) {
@@ -629,9 +675,7 @@ impl ImageLayer {
                         tex[s] = stage.pass.last(s);
                     }
                 }
-                let mut d = Draw::new(if to.is_some() { M4::IDENTITY } else { layer.mvp });
-                (d.model, d.effect_mvp, d.effect_proj, d.color) = (layer.model, layer.effect_mvp, layer.effect_proj, layer.color);
-                changed |= stage.pass.update(&now.frame, &d, &tex);
+                changed |= if to.is_some() || *square { stage.pass.update(&now.frame, &buffered(layer), &tex) } else { stage.pass.update(&now.frame, layer, &tex) };
             }
             self.effects[e] = Some(chain);
             if changed {
@@ -710,18 +754,17 @@ impl ImageLayer {
 
 const DEPTH: f32 = 20000.0;
 
+/// The same layer, drawn as a square that fills a buffer.
+fn buffered<'a>(layer: &Draw<'a>) -> Draw<'a> {
+    let mut d = Draw::new(M4::IDENTITY);
+    (d.model, d.effect_mvp, d.effect_proj, d.color) = (layer.model, layer.effect_mvp, layer.effect_proj, layer.color);
+    d
+}
+
 fn copy_constants(s: &mut Stage, p: &EffectPass) {
     for (k, v) in p.constants.iter() {
         s.pass.set(k, &v.floats());
     }
-}
-
-fn textures(r: &mut Renderer, world: &World, s: &Stage, previous: Option<&Bound>, buffers: &[Option<Bound>], into_screen: bool) -> [Option<Bound>; SLOTS] {
-    let mut out: [Option<Bound>; SLOTS] = Default::default();
-    for (o, input) in out.iter_mut().zip(&s.slots) {
-        *o = input.as_ref().and_then(|i| r.bound(world, i, previous, buffers, into_screen));
-    }
-    out
 }
 
 impl Buffer {

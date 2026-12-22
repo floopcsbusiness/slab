@@ -202,7 +202,7 @@ impl Source2 {
 
 impl Program {
     /// Input layout for a mesh. Attributes the mesh lacks read zeros from slot 1.
-    pub fn layout(&self, gpu: &Gpu, mesh: &'static str, elements: &[Element]) -> Result<ID3D11InputLayout> {
+    pub fn layout(&self, gpu: &Gpu, mesh: &'static str, elements: &[Element], instanced: bool) -> Result<ID3D11InputLayout> {
         if let Some(l) = self.layouts.borrow().get(mesh) {
             return Ok(l.clone());
         }
@@ -218,8 +218,8 @@ impl Program {
                     Format: found.map_or(if name == "a_BlendIndices" { DXGI_FORMAT_R32G32B32A32_UINT } else { DXGI_FORMAT_R32G32B32A32_FLOAT }, |e| e.1),
                     InputSlot: found.is_none() as u32,
                     AlignedByteOffset: found.map_or(0, |e| e.2),
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
+                    InputSlotClass: if instanced { D3D11_INPUT_PER_INSTANCE_DATA } else { D3D11_INPUT_PER_VERTEX_DATA },
+                    InstanceDataStepRate: instanced as u32,
                 }
             })
             .collect();
@@ -521,9 +521,18 @@ impl Unit {
         for (i, a) in self.attributes.iter().enumerate() {
             let _ = write!(h, "{}{} slab_{i} : ATTR{i}", if i > 0 { ", " } else { "" }, a.ty);
         }
+        // Particles are drawn as instances: one record each, with the corner taken from the vertex number.
+        let has = |n: &str| self.attributes.iter().any(|a| a.name == n);
+        let corner = ["a_TexCoordC4", "a_TexCoordC3"].into_iter().find(|n| has(n)).or((has("a_TexCoordVec4") && has("a_TexCoordC2")).then_some("a_TexCoordVec4"));
+        if corner.is_some() {
+            h.push_str(", uint slab_vid : SV_VertexID");
+        }
         h.push_str(") {\n");
         for (i, a) in self.attributes.iter().enumerate() {
             let _ = writeln!(h, "{} = slab_{i};", a.name);
+        }
+        if let Some(c) = corner {
+            let _ = writeln!(h, "{c}.xy = float2(slab_vid & 1, slab_vid >> 1);");
         }
         h.push_str("slab_main();\nSlabV2P o = (SlabV2P)0;\no.slab_pos = gl_Position;\n");
         for v in &self.varyings {
@@ -536,10 +545,17 @@ impl Unit {
     fn pixel_hlsl(&self, varyings: &[&Decl]) -> String {
         let mut h = self.header();
         h.push_str("static float4 gl_FragColor = (float4)0;\nstatic float4 gl_FragCoord = (float4)0;\n");
+        // Some shaders read values the vertex stage passes on without declaring them again.
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let used = |n: &str| self.body.match_indices(n).any(|(i, _)| !self.body[..i].ends_with(word) && !self.body[i + n.len()..].starts_with(word));
+        let undeclared: Vec<&Decl> = varyings.iter().copied().filter(|v| !self.varyings.iter().any(|x| x.name == v.name) && used(&v.name)).collect();
+        for v in &undeclared {
+            let _ = writeln!(h, "static {};", v.text());
+        }
         h.push_str(&self.body);
         interpolators(&mut h, varyings);
         h.push_str("float4 main(SlabV2P i) : SV_Target {\ngl_FragCoord = i.slab_pos;\n");
-        for v in &self.varyings {
+        for v in self.varyings.iter().chain(undeclared) {
             let from = varyings.iter().find(|x| x.name == v.name).unwrap();
             if v.registers() == from.registers() {
                 v.each(&mut h, |i, mask| format!("{0}{i} = ({1})i.{0}{i}{mask};", v.name, v.ty));

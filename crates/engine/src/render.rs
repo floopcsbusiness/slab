@@ -454,7 +454,7 @@ impl Renderer {
     }
 
     pub fn draw_quad(&self, stage: &Stage, buffer: &ID3D11Buffer, first: u32) -> Result<()> {
-        let layout = stage.pass.program.layout(&self.gpu, "quad", QUAD)?;
+        let layout = stage.pass.program.layout(&self.gpu, "quad", QUAD, false)?;
         unsafe {
             let c = &self.gpu.ctx;
             c.IASetInputLayout(&layout);
@@ -548,7 +548,7 @@ struct Bloom {
     targets: Vec<Target>,
     first: Stage,
     down: Stage,
-    up: Option<Stage>,
+    up: Stage,
     combine: Stage,
     out: Target,
 }
@@ -565,7 +565,7 @@ impl Bloom {
                 targets: vec![t(4)?, t(8)?, t(8)?],
                 first: r.post("downsample_quarter_bloom", &none)?,
                 down: r.post("downsample_eighth_blur_v", &none)?,
-                up: Some(r.post("blur_h_bloom", &none)?),
+                up: r.post("blur_h_bloom", &none)?,
                 combine: r.post("combine_ldr", &none)?,
                 out,
             });
@@ -574,7 +574,7 @@ impl Bloom {
             targets: (1..=8).map(|i| t(1 << i)).collect::<Result<_>>()?,
             first: r.post("hdr_downsample_bloom", &Combos::new())?,
             down: r.post("hdr_downsample", &Combos::new())?,
-            up: Some(r.post("hdr_upsample", &Combos::new())?),
+            up: r.post("hdr_upsample_cubic", &Combos::new())?,
             combine: r.post("combine_hdr_upsample_linear", &Combos::new())?,
             out,
         })
@@ -605,25 +605,27 @@ impl Bloom {
         self.first.pass.set("bloomstrength", &[strength]);
         self.first.pass.set("bloomthreshold", &[g.num("bloomthreshold", 0.65)]);
         self.first.pass.set("bloomtint", &tint);
-        let up = self.up.as_mut().unwrap();
         let t = &self.targets;
         if !hdr {
             pass(r, &mut self.first, &t[0], &[&main], 1.0)?;
             pass(r, &mut self.down, &t[1], &[&t[0]], 1.0)?;
-            pass(r, up, &t[2], &[&t[1]], 1.0)?;
+            pass(r, &mut self.up, &t[2], &[&t[1]], 1.0)?;
             pass(r, &mut self.combine, &self.out, &[&main, &t[2]], 1.0)?;
         } else {
             let threshold = g.num("bloomhdrthreshold", 1.0);
             let knee = threshold * g.num("bloomhdrfeather", 0.1);
             self.first.pass.set("blend", &[threshold, threshold - knee, 2.0 * knee, 0.25 / (knee + 1e-5)]);
-            up.pass.set("scatter", &[g.num("bloomhdrscatter", 1.619)]);
             let n = (g.num("bloomhdriterations", 8.0) as usize).clamp(1, t.len());
+            let scatter = g.num("bloomhdrscatter", 1.619);
+            self.up.pass.set("scatter", &[scatter]);
+            // Wider scatter adds light, so the original tones the strength down to match. Measured, not documented.
+            self.first.pass.set("bloomstrength", &[strength / (1.0 + scatter.powi((n as i32 - 2).max(0)))]);
             pass(r, &mut self.first, &t[0], &[&main], 1.0)?;
             for i in 1..n {
                 pass(r, &mut self.down, &t[i], &[&t[i - 1]], 1.0)?;
             }
             for i in (1..n).rev() {
-                pass(r, up, &t[i - 1], &[&t[i]], 0.5)?;
+                pass(r, &mut self.up, &t[i - 1], &[&t[i]], 0.5)?;
             }
             pass(r, &mut self.combine, &self.out, &[&main, &t[0]], 1.0)?;
         }
@@ -636,3 +638,12 @@ impl Bloom {
 
 /// How a layer without its own texture flags is sampled.
 pub const CLAMPED: Sampling = Sampling { point: false, clamp: true, border: false, top: false };
+
+/// Everything a stage reads, resolved for this frame.
+pub fn textures(r: &mut Renderer, world: &World, s: &Stage, previous: Option<&Bound>, buffers: &[Option<Bound>], into_screen: bool) -> [Option<Bound>; SLOTS] {
+    let mut out: [Option<Bound>; SLOTS] = Default::default();
+    for (o, input) in out.iter_mut().zip(&s.slots) {
+        *o = input.as_ref().and_then(|i| r.bound(world, i, previous, buffers, into_screen));
+    }
+    out
+}

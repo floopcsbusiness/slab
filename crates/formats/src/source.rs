@@ -1,5 +1,6 @@
 use crate::pkg::Package;
 use crate::{Result, json};
+use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 
 /// Where a wallpaper's files come from: its package, then its folder, then the shared asset folder.
@@ -7,6 +8,8 @@ pub struct Source {
     pub dir: PathBuf,
     package: Option<Package>,
     shared: Vec<PathBuf>,
+    /// Folders of shared effects in use, which carry their own shaders and materials.
+    extra: RefCell<Vec<PathBuf>>,
 }
 
 /// Joins a wallpaper-supplied path, refusing anything that could leave `root`.
@@ -21,14 +24,24 @@ impl Source {
     pub fn open(dir: &Path, shared: &[PathBuf]) -> Result<Self> {
         let pkg = dir.join("scene.pkg");
         let pkg = if pkg.is_file() { Some(pkg) } else { Some(dir.join("gifscene.pkg")).filter(|p| p.is_file()) };
-        Ok(Self { dir: dir.into(), package: pkg.map(|p| Package::open(&p)).transpose()?, shared: shared.to_vec() })
+        Ok(Self { dir: dir.into(), package: pkg.map(|p| Package::open(&p)).transpose()?, shared: shared.to_vec(), extra: Default::default() })
     }
 
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
         if let Some(b) = self.package.as_ref().and_then(|p| p.read(name)) {
             return Some(b);
         }
-        std::iter::once(&self.dir).chain(&self.shared).find_map(|r| std::fs::read(safe_join(r, name)?).ok())
+        std::iter::once(&self.dir).chain(&self.shared).chain(self.extra.borrow().iter()).find_map(|r| std::fs::read(safe_join(r, name)?).ok())
+    }
+
+    /// Also looks for files inside this folder of the shared assets from now on.
+    pub fn also(&self, folder: &str) {
+        for dir in self.shared.iter().filter_map(|r| safe_join(r, folder)).filter(|d| d.is_dir()) {
+            let mut extra = self.extra.borrow_mut();
+            if !extra.contains(&dir) {
+                extra.push(dir);
+            }
+        }
     }
 
     /// Like `read`, but never falls back to the shared assets.

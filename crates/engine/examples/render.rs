@@ -40,6 +40,10 @@ fn one(gpu: &Rc<Gpu>, dir: &Path, out: &Path, secs: f32) -> engine::Result<Strin
     let (w, h) = (1280, 720);
     let mut world = World::load(files.clone(), "scene.json", user)?;
     world.screen = [w as f32, h as f32];
+    // FX=n keeps only the first n effects of every layer, to find the one that breaks.
+    if let Some(n) = std::env::var("FX").ok().and_then(|v| v.parse::<usize>().ok()) {
+        world.objects.iter_mut().for_each(|o| o.effects.truncate(n));
+    }
     let hdr = world.general.flag("hdr", false);
     let mut r = Renderer::new(gpu.clone(), files, Some(std::env::temp_dir().join("slab-shaders")), w, h, hdr, false)?;
     let dt = 1.0 / 30.0;

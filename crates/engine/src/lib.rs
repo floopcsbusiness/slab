@@ -3,6 +3,7 @@ pub mod image;
 pub mod lighting;
 pub mod math;
 pub mod model;
+pub mod noise;
 pub mod particles;
 pub mod pass;
 pub mod puppet;
