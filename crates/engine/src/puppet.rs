@@ -45,6 +45,8 @@ pub struct Puppet {
     pub layers: Vec<Layer>,
     /// Bone matrices in the puppet's own space.
     pub world: Vec<M4>,
+    /// The same against each bone's parent, as far as it is known without calculating back.
+    local: Vec<Option<M4>>,
     /// Rows of 4x3 matrices ready for the shader.
     pub skin: Vec<f32>,
     /// Bones placed by scripts, for the next pose only. The flag tells whether that is relative to the parent.
@@ -81,6 +83,7 @@ impl Puppet {
         let springs = mdl.bones.iter().map(|b| b.physics.as_ref().and_then(Spring::parse)).collect();
         let mut p = Self {
             unbind: world.iter().map(M4::inverse).collect(),
+            local: vec![None; bind.len()],
             skin: Vec::new(),
             forced: vec![None; bind.len()],
             layers: Vec::new(),
@@ -186,11 +189,13 @@ impl Puppet {
             let k = &pose[i];
             let parent = self.mdl.bones[i].parent.filter(|p| *p < i).map(|p| self.world[p]);
             let place = |m: M4| parent.map_or(m, |p| m.then(&p));
-            let mut m = match self.forced[i] {
-                Some((true, m)) => place(m),
-                Some((false, m)) => m,
-                None => place(M4::trs(k.pos, k.angles, k.scale)),
+            let local = match self.forced[i] {
+                Some((true, m)) => Some(m),
+                Some((false, _)) => None,
+                None => Some(M4::trs(k.pos, k.angles, k.scale)),
             };
+            self.local[i] = local.filter(|_| self.springs[i].is_none());
+            let mut m = local.map(place).or(self.forced[i].map(|f| f.1)).unwrap_or(M4::IDENTITY);
             if let Some(s) = &mut self.springs[i] {
                 m = s.step(m, dt);
             }
@@ -216,6 +221,10 @@ impl Puppet {
     /// A bone's matrix, relative to its parent or to the puppet.
     pub fn get_bone(&self, b: usize, local: bool) -> Option<M4> {
         let m = *self.world.get(b)?;
+        // Scripts that turn a bone in every frame would make it creep away with the rounding of the way back.
+        if let Some(l) = self.local[b].filter(|_| local) {
+            return Some(l);
+        }
         let parent = self.mdl.bones[b].parent.filter(|_| local).and_then(|p| self.world.get(p));
         Some(parent.map_or(m, |p| m.then(&p.inverse())))
     }
@@ -333,6 +342,16 @@ mod tests {
         p.advance(0.0);
         let at = p.world[1].point([1.0, 0.0, 0.0]);
         assert!((at[0] - 15.0).abs() < 1e-5 && (at[1] - 1.0).abs() < 1e-5, "{at:?}");
+        // An hour at 60 frames per second.
+        for i in 0..216_000 {
+            let a = (i as f32 * 0.01).sin();
+            p.turn_bone(0, [a * 0.3, a * 0.2, a]);
+            p.turn_bone(1, [a * 0.1, a, a * 0.7]);
+            p.advance(0.0);
+        }
+        let m = p.get_bone(1, true).unwrap();
+        assert_eq!(m.translation(), [5.0, 0.0, 0.0]);
+        assert!((crate::math::length(m.row(0)) - 1.0).abs() < 1e-3, "{m:?}");
     }
 
     #[test]
