@@ -726,7 +726,7 @@ impl System {
             vars: [[num(l, "length", 0.05), num(l, "maxlength", 10.0), num(l, "minlength", 0.0), 0.0], frame],
             subdivision: if rope { num(l, "subdivision", 3.0).clamp(0.0, 16.0) as usize } else { 0 },
             segments: num(l, "segments", 4.0).clamp(2.0, 64.0) as usize,
-            seconds: num(l, "length", 0.05).max(0.01),
+            seconds: num(l, "length", 1.0).max(0.01),
             axis,
             buffer: None,
         })
@@ -768,7 +768,7 @@ impl System {
         self.last_points = Some(points);
         let world = self.flags & WORLD_SPACE != 0;
         let max = (self.max as f32 * env.count).round() as usize;
-        let trail = self.looks.iter().find(|l| l.shape == Shape::RopeTrail).map(|l| (l.seconds / l.segments as f32, l.segments + 2));
+        let trail = self.looks.iter().find(|l| l.shape == Shape::RopeTrail).map(|l| (l.seconds / l.segments as f32, l.segments));
         let audio: Vec<f32> = self.operators.iter().map(|o| match &o.force { Force::Turbulence { audio, .. } | Force::Vortex { audio, .. } => audio.level(env.spectrum), _ => 1.0 }).collect();
         let mut groups = std::mem::take(&mut self.groups);
         for g in &mut groups {
@@ -1364,10 +1364,6 @@ impl System {
                             for p in &g.particles {
                                 let mut line: Vec<_> = p.trail.iter().rev().chain([&p.pos]).map(|t| (add(*t, at), p.now.2 * grow, color(p))).collect();
                                 // The oldest point slides towards the next, so the end does not jump.
-                                if p.trail.len() > look.segments {
-                                    let t = (g.trail_clock / (look.seconds / look.segments as f32)).clamp(0.0, 1.0);
-                                    line[0].0 = add(line[0].0, scale(sub(line[1].0, line[0].0), t));
-                                }
                                 rope(&mut v, &line, look.subdivision, face[2]);
                             }
                         }
