@@ -433,7 +433,7 @@ impl App {
                 let (rect, r) = ui.allocate_exact_size(g.size() + vec2(28.0 + left, 22.0), Sense::hover());
                 r.widget_info(|| WidgetInfo::labeled(Role::Label, true, &n.text));
                 if look() == Look::Minimal {
-                    let round = 16.0;
+                    let round = look::ROUND;
                     ui.painter().add(look::shadow(18.0).as_shape(rect, round));
                     ui.painter().rect(rect, round, look::raised(), look::edge(), StrokeKind::Inside);
                     let at = pos2(rect.min.x + 23.0, rect.center().y);

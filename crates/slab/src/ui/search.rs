@@ -392,7 +392,9 @@ impl App {
             if minimal {
                 // Lies in the box with the same distance to every side, so its corners are rounder by as much less.
                 block = block.shrink2(vec2(6.0, 3.0));
-                look::gliding(&paint, block, look::ROUND - 6.0, p.accent.gamma_multiply(come * (1.0 - flood)), Stroke::NONE);
+                let mut paint = paint.clone();
+                paint.multiply_opacity(come * (1.0 - flood));
+                look::key(&paint, block, 1.0, 0.0, 0.0);
             } else {
                 block = between(block, whole, flood);
                 paint.rect_filled(block, 0.0, p.accent);
@@ -420,6 +422,7 @@ impl App {
             paint.galley(origin + vec2(76.0 - if slab { 24.0 * t } else { 0.0 }, y + (ROW - g.size().y) / 2.0), g, p.soft);
         }
         let on = self.shown().map(|s| s.folder.clone());
+        let turned = if minimal { look::key_word(p) } else { p.on };
         let mut click = None;
         let moved = ctx.input(|i| i.pointer.is_moving());
         let range = (scroll / ROW).floor().max(0.0) as usize..((scroll + tall) / ROW).ceil() as usize;
@@ -455,7 +458,7 @@ impl App {
             // The words turn over where the highlight passes.
             let over = paint.with_clip_rect(block.intersect(list));
             let is_on = on.as_deref() == Some(&e.key);
-            for (paint, plain, hit, quiet) in [(&paint, p.ink, p.deep, p.soft), (&over, p.on, p.on, p.on)] {
+            for (paint, plain, hit, quiet) in [(&paint, p.ink, p.deep, p.soft), (&over, turned, turned, turned)] {
                 let g = marked(paint, &e.p.title, &find, plain, hit, WIDE - 230.0);
                 paint.galley(rect.min + vec2(76.0 + x + shift, (ROW - g.size().y) / 2.0 + y), g, plain);
                 let kind = recased(if is_on { "On now" } else if e.p.preset { "Preset" } else { e.p.kind.label() }, look());
@@ -466,7 +469,7 @@ impl App {
                 let g = plain(&paint, ">", medium(14.0), p.on, 20.0, 1);
                 paint.galley(pos2(rect.min.x + 74.0, rect.center().y - g.size().y / 2.0), g, p.on);
             }
-            morph(&over, row.with("enter"), pos2(rect.max.x - 27.0, rect.center().y + y), 13.0, if picked { ENTER } else { EMPTY }, p.on, false);
+            morph(&over, row.with("enter"), pos2(rect.max.x - 27.0, rect.center().y + y), 13.0, if picked { ENTER } else { EMPTY }, turned, false);
             paint.rect_filled(image, look::corner(image), p.surface);
             let moves = picked && e.p.preview.as_ref().is_some_and(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")));
             self.picture(&ctx, &paint.with_clip_rect(image.intersect(list)), row, image, e, moves);

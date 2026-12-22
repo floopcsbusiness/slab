@@ -231,7 +231,7 @@ impl App {
             if look() == Look::Minimal {
                 let over = follow(ui.ctx(), id.with("star over"), s.hovered() as u8 as f32, 0.2, SPRING);
                 let spot = spot.expand(jump * 3.0 + over * 1.5);
-                look::gliding(top.painter(), spot, look::capsule(spot), Color32::from_black_alpha(140), Stroke::NONE);
+                look::gliding(top.painter(), spot, look::bend(spot), Color32::from_black_alpha(140), Stroke::NONE);
                 let color = if favorite { hex(0xFFD60A) } else { Color32::WHITE };
                 morph(top.painter(), id.with(("star icon", &e.key)), spot.center(), 11.0 + jump * 4.0, if favorite { STAR } else { STAR_OFF }, color, false);
             } else {
@@ -586,7 +586,7 @@ impl Tile<'_> {
         let quiet = self.keys && !self.picked;
         let held = follow(ui.ctx(), id.with("picked"), self.picked as u8 as f32, 0.25, LIFT);
         if look() == Look::Minimal {
-            let (face, up) = if quiet { (whole.round_to_pixels(ui.pixels_per_point()), 0.0) } else { grow(&part, whole, &r) };
+            let (face, up) = grown(&part, whole, if quiet { (0.0, 0.0) } else { touch(ui, &r) });
             look::gliding(&paint, face, look::corner(face), look::veil(0.06), Stroke::NONE);
             picture(ui.ctx(), &paint, face, r.hovered());
             rim(&paint, face, up, held.max((r.has_focus() && r.focused_via().is_some()) as u8 as f32));
@@ -662,7 +662,7 @@ pub fn tag(p: &Painter, at: Pos2, s: &str, back: Color32, word: Color32) {
         let (back, word) = if accent { (back, word) } else { (Color32::from_black_alpha(140), Color32::WHITE) };
         let g = caps(p, s, medium(10.0), word, 200.0, 1);
         let r = Rect::from_min_size(at, vec2((g.size().x + 14.0).max(19.0), 19.0));
-        look::pill(p, r, back, Stroke::NONE);
+        look::slip(p, r, back, Stroke::NONE);
         return p.galley(r.center() - g.size() / 2.0, g, word);
     }
     let g = caps(p, s, medium(10.0), word, 200.0, 1);

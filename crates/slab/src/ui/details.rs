@@ -580,9 +580,6 @@ pub fn poster(ui: &mut Ui, title: &str, picture: impl FnOnce(&Context, &Painter,
     picture(ui.ctx(), ui.painter(), rect);
     rim(ui.painter(), rect, 0.0, 0.0);
     let spot = Rect::from_min_size(rect.right_top() + vec2(-38.0, 8.0), Vec2::splat(28.0));
-    if look() == look::Look::Minimal {
-        look::pill(ui.painter(), spot, p.paper, Stroke::NONE);
-    }
     let close = ui.place(spot, Push::icon(CLOSE).small());
     close.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close"));
     ui.add_space(6.0);

@@ -117,7 +117,7 @@ pub fn dress(ctx: &Context, to: Palette, motion: bool, style: Look) {
         v.selection.stroke.width = 1.0;
     }
     if style == Look::Minimal {
-        let round = CornerRadius::same(ROUND as u8 - 2);
+        let round = CornerRadius::same(ROUND as u8);
         (v.window_corner_radius, v.menu_corner_radius) = (round, round);
         (v.window_fill, v.extreme_bg_color) = (raised(), Color32::TRANSPARENT);
         (v.window_shadow, v.popup_shadow) = (shadow(16.0), shadow(16.0));
@@ -527,6 +527,10 @@ pub fn morph(p: &Painter, id: Id, center: Pos2, size: f32, what: Icon, color: Co
 
 /// A mark around the control the keyboard is on.
 pub fn ring(ui: &Ui, rect: Rect, r: &Response) {
+    ring_round(ui, rect, bend(rect), r);
+}
+
+fn ring_round(ui: &Ui, rect: Rect, round: f32, r: &Response) {
     if !r.has_focus() || r.focused_via().is_none() {
         return;
     }
@@ -534,7 +538,7 @@ pub fn ring(ui: &Ui, rect: Rect, r: &Response) {
         Look::Slab => _ = ui.painter().rect_stroke(rect.expand(5.0), 0.0, Stroke::new(2.0, pal().accent), StrokeKind::Inside),
         Look::Minimal => {
             let t = appear(ui.ctx(), r.id.with("ring"), 0.0, 0.2, LIFT);
-            halo(ui.painter(), rect, capsule(rect).min(ROUND.max(rect.height() / 2.0)), 1.0, t);
+            halo(ui.painter(), rect, round, 1.0, t);
         }
         Look::Terminal => brackets(ui.painter(), rect.expand(4.0), appear(ui.ctx(), r.id.with("ring"), 0.0, 0.12, EASE), pal().ink),
     }
@@ -576,11 +580,15 @@ pub fn lift(ui: &Ui, rect: Rect, r: &Response, height: f32) -> (Rect, f32) {
     (Rect::from_center_size(rect.center() - Vec2::splat(high), rect.size() * (1.0 - 0.03 * pressed)), up)
 }
 
-/// Where a picture is drawn that can be chosen. In the Minimal style it grows under the pointer and gets a soft shadow.
+/// Where a picture is drawn that can be chosen. In the Minimal style it grows under the pointer, and its soft shadow with it.
 pub fn grow(ui: &Ui, rect: Rect, r: &Response) -> (Rect, f32) {
-    let (up, pressed) = touch(ui, r);
+    grown(ui, rect, touch(ui, r))
+}
+
+pub fn grown(ui: &Ui, rect: Rect, (up, pressed): (f32, f32)) -> (Rect, f32) {
     let rest = rect.round_to_pixels(ui.pixels_per_point());
     let face = Rect::from_center_size(rest.center(), rest.size() * (1.0 + 0.025 * up - 0.04 * pressed));
+    ui.painter().add(shadow(4.0).as_shape(face, corner(face)));
     if up > 0.0 {
         let mut soft = shadow(12.0);
         soft.color = soft.color.gamma_multiply(up);
@@ -706,14 +714,14 @@ impl Widget for Push<'_> {
             };
             if look() == Look::Minimal {
                 let (up, pressed) = touch(ui, &r);
-                let shrink = 1.0 - 0.05 * pressed;
-                let face = Rect::from_center_size(rect.center(), rect.size() * shrink);
-                let quiet = mix(wash(0.09 + 0.06 * up + 0.05 * pressed), p.accent.gamma_multiply(0.24 + 0.08 * up), if self.strong { 0.0 } else { full });
-                let back = if self.strong { mix(p.accent, if is_dark(p.paper) { Color32::WHITE } else { Color32::BLACK }, 0.1 * up) } else { quiet };
-                let word = if self.strong { p.on } else { mix(p.ink, p.deep, full) };
-                let (back, word) = if ui.is_enabled() { (back, word) } else { (wash(0.05), mix(p.soft, p.paper, 0.45)) };
-                let at = if pressed == 0.0 { face.round_to_pixels(ui.pixels_per_point()) } else { face };
-                gliding(ui.painter(), at, capsule(face), back, Stroke::NONE);
+                let face = rect.translate(vec2(0.0, pressed)).round_to_pixels(ui.pixels_per_point());
+                let word = if ui.is_enabled() {
+                    key(ui.painter(), face, full, up, pressed);
+                    mix(p.ink, key_word(p), full)
+                } else {
+                    slip(ui.painter(), face, wash(0.03), edge());
+                    mix(p.soft, p.paper, 0.45)
+                };
                 inside(ui.painter(), face.center(), word);
                 ring(ui, rect, &r);
                 return r.on_hover_cursor(CursorIcon::PointingHand);
@@ -790,17 +798,14 @@ pub fn bar(ui: &mut Ui, share: Option<f32>, words: &str) {
 }
 
 /// The two kinds of small labels in the other styles. `h` is for the pointer, `t` for being on, `full` what fills it then.
-fn small(ui: &Ui, rect: Rect, g: &Arc<Galley>, pad: f32, h: f32, t: f32, full: Color32) -> bool {
+fn small(ui: &Ui, rect: Rect, g: &Arc<Galley>, pad: f32, (h, pressed): (f32, f32), t: f32, full: Color32) -> bool {
     let (p, at) = (pal(), rect.min + vec2(pad, 4.0));
     match look() {
         Look::Slab => return false,
         Look::Minimal => {
-            let back = mix(mix(Color32::TRANSPARENT, full, t), wash(0.3), 0.3 * h);
-            // The line goes away with the filling that takes its place.
-            let line = Stroke::new(1.0, wash(0.16 * (1.0 - t)));
-            pill(ui.painter(), rect, back, line);
-            let word = if full == p.accent { p.on } else { p.ink };
-            ui.painter().galley(at, g.clone(), mix(mix(p.soft, p.ink, 0.4 * h), word, t));
+            let down = vec2(0.0, pressed);
+            key(ui.painter(), rect.translate(down).round_to_pixels(ui.pixels_per_point()), t, h, pressed);
+            ui.painter().galley(at + down, g.clone(), mix(p.ink, key_word(p), t));
         }
         Look::Terminal => {
             ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, mix(veil(0.2), veil(0.6), t.max(h))), StrokeKind::Inside);
@@ -820,7 +825,7 @@ pub fn chip(ui: &mut Ui, s: &str, on: bool) -> Response {
     let p = pal();
     let t = follow(ui.ctx(), r.id.with("on"), on as u8 as f32, 0.2, EASE);
     let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.15, EASE);
-    if small(ui, rect, &g, pad, h, t, p.accent) {
+    if small(ui, rect, &g, pad, (h, touch(ui, &r).1), t, p.accent) {
         ring(ui, rect, &r);
         return r.on_hover_cursor(CursorIcon::PointingHand);
     }
@@ -840,7 +845,7 @@ pub fn filter(ui: &mut Ui, s: &str, on: bool) -> Response {
     let t = follow(ui.ctx(), r.id.with("on"), on as u8 as f32, 0.25, LIFT);
     let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.15, EASE);
     let quiet = mix(p.soft, p.paper, 0.35);
-    if small(ui, rect, &g, pad, h, t, wash(0.14)) {
+    if small(ui, rect, &g, pad, (h, touch(ui, &r).1), t, wash(0.14)) {
         if t < 1.0 && look() == Look::Terminal {
             ui.painter().hline(rect.min.x + 4.0..=rect.min.x + 4.0 + (rect.width() - 8.0) * (1.0 - t), rect.center().y, Stroke::new(1.0, veil(0.5)));
         }
@@ -873,21 +878,23 @@ fn round_switch(ui: &Ui, rect: Rect, r: &Response, on: bool, full: Color32, face
     let inner = rect.shrink(2.0);
     let long = inner.height() + 5.0 * held;
     let spot = Rect::from_min_size(inner.min + vec2((inner.width() - long) * at, 0.0), vec2(long, inner.height()));
-    ui.painter().add(shadow(5.0).as_shape(spot, capsule(spot)));
+    ui.painter().add(faint().as_shape(spot, capsule(spot)));
     gliding(ui.painter(), spot, capsule(spot), face, Stroke::NONE);
-    ring(ui, rect, r);
+    ring_round(ui, rect, capsule(rect), r);
     spot
 }
 
 /// Choices side by side; a filled block slides to the chosen one and turns the words over as it passes.
+/// In the Minimal style they are buttons of their own.
 pub fn segments<T: PartialEq + Clone>(ui: &mut Ui, salt: &str, value: &mut T, options: &[(T, &str)], size: f32) -> bool {
     let id = ui.make_persistent_id(salt);
     let p = pal();
     let words: Vec<_> = options.iter().map(|(_, s)| caps(ui.painter(), s, medium(size), Color32::PLACEHOLDER, 400.0, 1)).collect();
-    let (pad, high) = (size * 1.1, size * 2.5);
-    let total: f32 = words.iter().map(|w| w.size().x + pad * 2.0).sum();
-    let (rect, _) = ui.allocate_exact_size(vec2(total + 4.0, high + 4.0), Sense::hover());
-    let (mut x, mut changed, mut cells) = (rect.min.x + 2.0, false, Vec::new());
+    let (pad, side, gap) = if look() == Look::Minimal { (size * 0.9, 0.0, 6.0) } else { (size * 1.1, 2.0, 0.0) };
+    let high = size * 2.5;
+    let total: f32 = words.iter().map(|w| w.size().x + pad * 2.0 + gap).sum::<f32>() - gap;
+    let (rect, _) = ui.allocate_exact_size(vec2(total + side * 2.0, high + 4.0), Sense::hover());
+    let (mut x, mut changed, mut cells) = (rect.min.x + side, false, Vec::new());
     for (i, ((v, s), w)) in options.iter().zip(&words).enumerate() {
         let cell = Rect::from_min_size(pos2(x, rect.min.y + 2.0), vec2(w.size().x + pad * 2.0, high));
         let r = ui.interact(cell, id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -896,7 +903,7 @@ pub fn segments<T: PartialEq + Clone>(ui: &mut Ui, salt: &str, value: &mut T, op
             *value = v.clone();
             changed = true;
         }
-        x = cell.max.x;
+        x = cell.max.x + gap;
         cells.push((cell, r));
     }
     let at = options.iter().position(|(v, _)| v == value);
@@ -906,18 +913,13 @@ pub fn segments<T: PartialEq + Clone>(ui: &mut Ui, salt: &str, value: &mut T, op
     let right = origin + follow(ui.ctx(), id.with("right"), right - origin, 0.35, SLIDE);
     let thumb = Rect::from_min_max(pos2(left, rect.min.y + 2.0), pos2(right, rect.max.y - 2.0));
     if look() == Look::Minimal {
-        pill(ui.painter(), rect, wash(0.08), Stroke::NONE);
-        let held = cells.iter().any(|(_, r)| r.is_pointer_button_down_on());
-        let thumb = thumb.shrink(1.0 + 1.0 * follow(ui.ctx(), id.with("held"), held as u8 as f32, 0.15, EASE));
-        if at.is_some() {
-            ui.painter().add(shadow(4.0).as_shape(thumb, capsule(thumb)));
-            gliding(ui.painter(), thumb, capsule(thumb), knob(), Stroke::NONE);
-        }
         for (i, ((cell, r), w)) in cells.iter().zip(&words).enumerate() {
-            let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.15, EASE);
+            let (up, pressed) = touch(ui, r);
             let on = follow(ui.ctx(), r.id.with("on"), (at == Some(i)) as u8 as f32, 0.2, EASE);
-            ui.painter().galley(cell.center() - w.size() / 2.0, w.clone(), mix(p.soft, p.ink, h.max(on)));
-            ring(ui, cell.shrink(2.0), r);
+            let face = cell.translate(vec2(0.0, pressed)).round_to_pixels(ui.pixels_per_point());
+            key(ui.painter(), face, on, up, pressed);
+            ui.painter().galley(face.center() - w.size() / 2.0, w.clone(), mix(p.ink, key_word(p), on));
+            ring(ui, *cell, r);
         }
         return changed;
     }
@@ -1053,7 +1055,7 @@ pub fn slider(ui: &mut Ui, value: &mut f64, range: RangeInclusive<f64>, step: f6
                 ui.painter().circle_filled(pos2(line.min.x + line.width() * ((n - low) / span) as f32, at.y + 9.0), 1.5, veil(0.35));
             }
             let spot = Rect::from_center_size(at, Vec2::splat(15.0 + 1.5 * h + 2.0 * grip));
-            ui.painter().add(shadow(5.0).as_shape(spot, capsule(spot)));
+            ui.painter().add(faint().as_shape(spot, capsule(spot)));
             gliding(ui.painter(), spot, capsule(spot), if is_dark(p.paper) { hex(0xE8E8EA) } else { Color32::WHITE }, Stroke::new(1.0, Color32::from_black_alpha(20)));
         } else if look() == Look::Terminal {
             let all = Rect::from_center_size(rect.center(), vec2(line.width() + 12.0, 8.0));
@@ -1079,7 +1081,7 @@ pub fn slider(ui: &mut Ui, value: &mut f64, range: RangeInclusive<f64>, step: f6
         n.widget_info(|| WidgetInfo::labeled(Role::SpinButton, true, name));
         let lit = n.hovered() || n.has_focus();
         if look() == Look::Minimal {
-            ui.painter().set(under, Shape::rect_filled(n.rect, 7.0, wash(if lit { 0.13 } else { 0.07 })));
+            ui.painter().set(under, well(n.rect, lit as u8 as f32));
         } else {
             ui.painter().hline(n.rect.x_range(), n.rect.max.y, Stroke::new(1.0, if lit { p.accent } else { p.soft }));
         }
@@ -1092,12 +1094,18 @@ pub fn slider(ui: &mut Ui, value: &mut f64, range: RangeInclusive<f64>, step: f6
     r
 }
 
-/// The box of a control one can press or type in. `up` is for the pointer or the keyboard.
-fn control(p: &Painter, face: Rect, up: f32) {
+/// What one types in, in the Minimal style.
+fn well(r: Rect, up: f32) -> Shape {
+    let [_, back, line] = key_colors(pal(), 0.0);
+    epaint::RectShape::new(r, bend(r), back, Stroke::new(1.0, mix(line, pal().ink, 0.2 * up)), StrokeKind::Inside).into()
+}
+
+/// The box of a control one can press. `up` is for the pointer or the keyboard.
+fn control(p: &Painter, face: Rect, up: f32, pressed: f32) {
     let c = pal();
     match look() {
         Look::Slab => _ = p.rect(face, 0.0, c.paper, Stroke::new(2.0, mix(c.ink, c.accent, up)), StrokeKind::Inside),
-        Look::Minimal => _ = pill(p, face, wash(0.08 + 0.05 * up), Stroke::NONE),
+        Look::Minimal => key(p, face.round_to_pixels(p.pixels_per_point()), 0.0, up, pressed),
         Look::Terminal => _ = p.rect(face, 0.0, c.paper, Stroke::new(1.0, veil(0.45 + 0.55 * up)), StrokeKind::Inside),
     }
 }
@@ -1113,7 +1121,9 @@ pub fn choose<T: PartialEq + Clone>(ui: &mut Ui, salt: &str, value: &mut T, opti
     let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&r));
     let (face, up) = lift(ui, rect, &r, if open { 0.0 } else { 3.0 });
     let up = if open && look() != Look::Slab { 1.0 } else { up };
-    control(ui.painter(), face, up);
+    let pressed = if look() == Look::Minimal { touch(ui, &r).1 } else { 0.0 };
+    let face = face.translate(vec2(0.0, pressed));
+    control(ui.painter(), face, up, pressed);
     let g = caps(ui.painter(), now, font(12.0), p.ink, face.width() - 38.0, 1);
     let left = if look() == Look::Minimal { 14.0 } else { 10.0 };
     ui.painter().galley(pos2(face.min.x + left, face.center().y - g.size().y / 2.0), g, p.ink);
@@ -1154,6 +1164,16 @@ pub fn finder(ui: &mut Ui, id: Id) -> (String, bool) {
     (find, r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
 }
 
+/// What lies under a line of a list in the Minimal style, chosen or under the pointer.
+pub fn backing(p: &Painter, r: Rect, on: f32, h: f32) {
+    slip(p, r, wash(0.07 * h * (1.0 - on)), Stroke::NONE);
+    if on > 0.0 {
+        let mut p = p.clone();
+        p.multiply_opacity(on);
+        key(&p, r.round_to_pixels(p.pixels_per_point()), 1.0, h, 0.0);
+    }
+}
+
 /// One line of a menu.
 pub fn row(ui: &mut Ui, id: Id, s: &str, on: bool) -> Response {
     let p = pal();
@@ -1163,10 +1183,8 @@ pub fn row(ui: &mut Ui, id: Id, s: &str, on: bool) -> Response {
     r.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, s));
     let h = follow(ui.ctx(), id.with("over"), (r.hovered() || r.has_focus()) as u8 as f32, 0.12, EASE);
     if look() == Look::Minimal {
-        let round = ROUND - 2.0 - MENU as f32;
-        let back = if on { p.accent.gamma_multiply(0.24 + 0.08 * h) } else { p.accent.gamma_multiply(h) };
-        ui.painter().rect_filled(rect, round, back);
-        let word = if on { p.deep } else { mix(p.ink, p.on, h) };
+        backing(ui.painter(), rect, on as u8 as f32, h);
+        let word = if on { key_word(p) } else { p.ink };
         ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - g.size().y / 2.0), g, word);
         return r;
     }
@@ -1213,10 +1231,10 @@ pub fn field(ui: &mut Ui, value: &mut String, hint: &str, wide: f32, lead: Optio
     if look() != Look::Slab {
         let paint = ui.painter();
         if look() == Look::Minimal {
-            let round = capsule(rect);
+            let round = bend(rect);
             let glow = Shape::rect_stroke(rect, round, Stroke::new(3.0 * f, p.accent.gamma_multiply(0.35)), StrokeKind::Outside);
             let line = Shape::rect_stroke(rect, round, Stroke::new(1.5, p.accent.gamma_multiply(f)), StrokeKind::Inside);
-            paint.set(at, Shape::Vec(vec![glow, Shape::rect_filled(rect, round, wash(0.08 + 0.04 * h.max(f))), line]));
+            paint.set(at, Shape::Vec(vec![glow, well(rect, h), line]));
         } else {
             paint.set(at, Shape::Vec(vec![Shape::rect_stroke(rect, 0.0, Stroke::new(1.0, veil(0.45 + 0.55 * f.max(h))), StrokeKind::Inside)]));
         }
@@ -1260,7 +1278,7 @@ pub fn colour(ui: &mut Ui, value: &mut [f32; 3], name: &str) -> bool {
     let (face, up) = lift(ui, rect, &r, 3.0);
     let rgb = |c: [f32; 3]| Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8);
     let line = if look() == Look::Slab { Stroke::new(2.0, mix(p.ink, p.accent, up)) } else { Stroke::new(1.0, mix(edge().color, p.ink, up)) };
-    pill(ui.painter(), face, rgb(*value), line);
+    slip(ui.painter(), face, rgb(*value), line);
     ring(ui, rect, &r);
     let frame = sheet().inner_margin(if look() == Look::Minimal { 14.0 } else { 10.0 });
     let minimal = look() == Look::Minimal;
@@ -1343,7 +1361,7 @@ pub fn dialog<R>(ctx: &Context, salt: &str, wide: f32, add: impl FnOnce(&mut Ui)
     let frame = sheet().inner_margin(22.0);
     let frame = match look() {
         Look::Slab => frame.shadow(hard),
-        Look::Minimal => frame.corner_radius(18.0).shadow(shadow(30.0)).multiply_with_opacity(t),
+        Look::Minimal => frame.shadow(shadow(30.0)).multiply_with_opacity(t),
         Look::Terminal => frame.stroke(Stroke::new(1.0, p.ink)),
     };
     let m = Modal::new(id).frame(frame).backdrop_color(Color32::from_black_alpha((150.0 * t) as u8)).show(ctx, |ui| {

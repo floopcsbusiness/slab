@@ -89,8 +89,8 @@ fn styled(look: Look, dark: bool) -> Option<Palette> {
     let three = |paper, ink, accent| palette(hex(paper), hex(ink), hex(accent));
     match look {
         Look::Slab => None,
-        Look::Minimal if dark => Some(three(0x1C1C1E, 0xF5F5F7, 0x0A78F0)),
-        Look::Minimal => Some(three(0xF5F5F7, 0x1D1D1F, 0x0071E3)),
+        Look::Minimal if dark => Some(three(0x1C1C1E, 0xF2F2F4, 0x0A78F0)),
+        Look::Minimal => Some(three(0xF1F1F1, 0x171717, 0x0A78F0)),
         Look::Terminal => Some(three(0x050805, 0x63F28A, 0x63F28A)),
     }
 }
@@ -392,6 +392,13 @@ mod tests {
         for (look, dark) in [(Look::Minimal, true), (Look::Minimal, false), (Look::Terminal, true)] {
             let p = styled(look, dark).unwrap();
             assert!(weak(&p).is_none() && contrast(p.on, p.accent) >= 4.0 && contrast(p.soft, p.surface) >= 4.5, "{look:?} {dark}");
+        }
+        // Also on the buttons of Minimal, and what is typed or hinted at in a field.
+        for dark in [true, false] {
+            let p = styled(Look::Minimal, dark).unwrap();
+            let ([top, bottom, _], chosen) = (look::key_colors(p, 0.0), look::key_colors(p, 1.0));
+            assert!([top, bottom].iter().all(|b| contrast(p.ink, *b) >= 4.5) && contrast(p.soft, bottom) >= 4.5, "{dark}");
+            assert!(chosen[..2].iter().all(|b| contrast(look::key_word(p), *b) >= 4.5), "{dark}");
         }
     }
 

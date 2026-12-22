@@ -1,5 +1,5 @@
 //! What tells the styles apart: lines, corners, shadows and marks. Everything here does nothing in styles it is not for.
-use super::kit::{look, mix, pal};
+use super::kit::{Palette, look, mix, pal};
 use egui::emath::GuiRounding;
 use egui::epaint::ClippedShape;
 use egui::*;
@@ -40,7 +40,7 @@ pub fn wash(t: f32) -> Color32 {
 pub fn edge() -> Stroke {
     match look() {
         Look::Slab => Stroke::new(2.0, pal().ink),
-        Look::Minimal => Stroke::new(1.0, veil(0.13)),
+        Look::Minimal => Stroke::new(1.0, key_colors(pal(), 0.0)[2]),
         Look::Terminal => Stroke::new(1.0, veil(0.45)),
     }
 }
@@ -50,7 +50,12 @@ pub fn corner(r: Rect) -> f32 {
     if look() == Look::Minimal { (r.size().min_elem() * 0.22).clamp(0.0, ROUND) } else { 0.0 }
 }
 
-/// Fully round ends.
+/// The corner of a button and of everything that looks like one.
+pub fn bend(r: Rect) -> f32 {
+    if look() == Look::Minimal { (r.size().min_elem() * 0.36).clamp(0.0, 10.0) } else { 0.0 }
+}
+
+/// Fully round ends, for knobs and thin lines.
 pub fn capsule(r: Rect) -> f32 {
     if look() == Look::Minimal { r.size().min_elem().max(0.0) / 2.0 } else { 0.0 }
 }
@@ -59,6 +64,73 @@ pub fn capsule(r: Rect) -> f32 {
 pub fn shadow(high: f32) -> Shadow {
     let dark = if super::kit::is_dark(pal().paper) { 130.0 } else { 60.0 };
     Shadow { offset: [0, (high * 0.35) as i8], blur: (high * 1.6) as u8, spread: 0, color: Color32::from_black_alpha((dark * (high / 12.0).min(1.0)) as u8) }
+}
+
+/// The little that is left of a shadow below a button.
+pub fn faint() -> Shadow {
+    Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(if super::kit::is_dark(pal().paper) { 0x44 } else { 0x14 }) }
+}
+
+/// Top, bottom and line of a button in the Minimal style, from plain to chosen.
+pub fn key_colors(c: Palette, on: f32) -> [Color32; 3] {
+    let v = |t| mix(c.paper, c.ink, t);
+    let (off, full) = if super::kit::is_dark(c.paper) {
+        ([v(0.117), v(0.08), v(0.173)], [Color32::WHITE, v(0.94), Color32::WHITE])
+    } else {
+        ([Color32::WHITE, mix(c.paper, Color32::WHITE, 0.36), v(0.078)], [mix(c.ink, Color32::WHITE, 0.12), c.ink, c.ink])
+    };
+    std::array::from_fn(|i| mix(off[i], full[i], on))
+}
+
+/// Words on a chosen button in the Minimal style.
+pub fn key_word(c: Palette) -> Color32 {
+    if super::kit::is_dark(c.paper) { super::kit::hex(0x111111) } else { Color32::WHITE }
+}
+
+/// A button in the Minimal style: a little lighter at the top, with a line around it and light inside the upper edge.
+/// `on` is for being chosen, `up` for the pointer, `pressed` for being held, when it is dark below the upper edge instead.
+pub fn key(p: &Painter, r: Rect, on: f32, up: f32, pressed: f32) {
+    let c = pal();
+    let [top, bottom, line] = key_colors(c, on);
+    let over = |b: Color32| mix(mix(b, c.ink, 0.05 * up * (1.0 - on)), c.paper, 0.12 * up * on);
+    let (top, bottom, round) = (over(top), over(bottom), bend(r));
+    let shine = mix(mix(top, Color32::WHITE, 0.2), mix(top, Color32::BLACK, 0.22), pressed);
+    let top = mix(top, Color32::BLACK, 0.08 * pressed);
+    let mut soft = faint();
+    soft.color = soft.color.gamma_multiply(1.0 - pressed);
+    p.add(soft.as_shape(r, round));
+    let one = 1.0 / p.pixels_per_point();
+    let inner = r.shrink(1.0);
+    p.add(graded(r, round, line, line, one));
+    p.add(graded(inner, round - 1.0, shine, bottom, one));
+    p.add(graded(Rect::from_min_max(inner.min + vec2(0.0, 1.0), inner.max), round - 1.0, top, bottom, one));
+}
+
+/// A round box that changes its color from top to bottom, with an edge as soft as `one` pixel.
+fn graded(r: Rect, round: f32, top: Color32, bottom: Color32, one: f32) -> Mesh {
+    let mut m = Mesh::default();
+    if !r.is_positive() {
+        return m;
+    }
+    let round = round.clamp(0.0, r.size().min_elem() / 2.0);
+    let at = |y: f32| mix(top, bottom, (y - r.min.y) / r.height());
+    let mid = r.shrink(round);
+    m.colored_vertex(r.center(), at(r.center().y));
+    const N: u32 = 8;
+    for (corner, i) in [mid.right_bottom(), mid.left_bottom(), mid.left_top(), mid.right_top()].into_iter().zip(0u8..).flat_map(|(c, q)| (0..=N).map(move |i| (c, q as f32 + i as f32 / N as f32))) {
+        let way = Vec2::angled(i * std::f32::consts::FRAC_PI_2);
+        let (a, b) = (corner + way * (round - one / 2.0), corner + way * (round + one / 2.0));
+        m.colored_vertex(a, at(a.y));
+        m.colored_vertex(b, Color32::TRANSPARENT);
+    }
+    let n = 4 * (N + 1);
+    for i in 0..n {
+        let (a, b) = (1 + 2 * i, 1 + 2 * ((i + 1) % n));
+        m.add_triangle(0, a, b);
+        m.add_triangle(a, a + 1, b);
+        m.add_triangle(b, a + 1, b + 1);
+    }
+    m
 }
 
 /// A box that glides and grows by less than a pixel at a time.
@@ -70,6 +142,11 @@ pub fn gliding(p: &Painter, r: Rect, round: f32, fill: Color32, line: Stroke) {
 /// The same on whole pixels, with fully round ends in Minimal.
 pub fn pill(p: &Painter, r: Rect, fill: Color32, line: Stroke) {
     gliding(p, r.round_to_pixels(p.pixels_per_point()), capsule(r), fill, line);
+}
+
+/// The same with the corners of a button.
+pub fn slip(p: &Painter, r: Rect, fill: Color32, line: Stroke) {
+    gliding(p, r.round_to_pixels(p.pixels_per_point()), bend(r), fill, line);
 }
 
 /// The box of egui gets stray lines across it when nothing straight is left between two of its corners.
@@ -90,7 +167,7 @@ fn round_ends(r: Rect, half: f32, fill: Color32, line: Stroke) -> Shape {
 /// What menus and boxes over the page lie on.
 pub fn sheet() -> Frame {
     let f = Frame::new().fill(pal().paper).stroke(edge());
-    if look() == Look::Minimal { f.fill(raised()).corner_radius(ROUND - 2.0).shadow(shadow(16.0)) } else { f }
+    if look() == Look::Minimal { f.fill(raised()).corner_radius(ROUND).shadow(shadow(16.0)) } else { f }
 }
 
 pub fn menu() -> Frame {

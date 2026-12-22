@@ -434,11 +434,10 @@ fn part_name(ui: &mut Ui, i: usize, name: &str, on: bool) -> Response {
     let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.15, EASE);
     if look() == look::Look::Minimal {
         // Left of the words as far as the headings on the other pages.
-        let back = mix(look::veil(0.08 * h), mix(p.paper, p.accent, 0.24), t);
-        ui.painter().rect_filled(rect, 8.0, back);
+        backing(ui.painter(), rect, t, h);
         let g = caps(ui.painter(), name, medium(13.0), Color32::PLACEHOLDER, rect.width() - 20.0, 1);
-        ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - g.size().y / 2.0), g, mix(p.ink, p.deep, t));
-        ring(ui, rect.shrink(3.0), &r);
+        ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - g.size().y / 2.0), g, mix(p.ink, look::key_word(p), t));
+        ring(ui, rect, &r);
         return r.on_hover_cursor(CursorIcon::PointingHand);
     }
     if look() == look::Look::Terminal {
