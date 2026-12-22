@@ -1,10 +1,10 @@
 //! Picture layers: a base picture, a chain of effects, and the final blend into the scene.
 use crate::gfx::{Blend, Sampling, Target, Texture};
-use crate::math::{M4, add};
+use crate::math::{M4, V3, add};
 use crate::pass::{Bound, Draw};
 use crate::render::{CLAMPED, Input, Now, Renderer, Stage, corners, textures};
 use crate::shader::{Combos, Element};
-use crate::world::{Effect, EffectPass, Kind, World};
+use crate::world::{Effect, EffectPass, Kind, Object, World};
 use formats::json::{self, Value};
 use formats::mdl::Mdl;
 use formats::Result;
@@ -69,7 +69,9 @@ pub struct ImageLayer {
     blend: Blend,
     sampling: Sampling,
     mesh: Option<Mesh>,
-    text: Option<crate::text::Text>,
+    text: Option<Written>,
+    /// Fills the box behind text.
+    back: Option<Stage>,
     versions: Vec<u64>,
     calm: Vec<u32>,
     visible: Vec<usize>,
@@ -92,6 +94,14 @@ pub fn alignment(name: &str, [w, h]: [f32; 2]) -> [f32; 2] {
     let x = if name.contains("left") { w * 0.5 } else if name.contains("right") { -w * 0.5 } else { 0.0 };
     let y = if name.contains("top") { -h * 0.5 } else if name.contains("bottom") { h * 0.5 } else { 0.0 };
     [x, y]
+}
+
+/// The text picture that is loaded.
+#[derive(Default)]
+struct Written {
+    rev: u64,
+    colored: bool,
+    picture: Option<Bound>,
 }
 
 impl Mesh {
@@ -147,8 +157,8 @@ impl ImageLayer {
                 (model, m["passes"][0].clone())
             }
             Kind::Text => {
-                text = Some(crate::text::Text::new(r, world, i)?);
-                (Value::Null, json::parse(br#"{"shader":"font","blending":"translucent","textures":["$text"]}"#)?)
+                text = Some(Written::default());
+                (Value::Null, json::parse(FONT)?)
             }
             _ => (Value::Null, json::parse(br#"{"shader":"genericimage2","blending":"translucent"}"#)?),
         };
@@ -161,8 +171,8 @@ impl ImageLayer {
         } else if o.kind == Kind::Shape {
             // A square as high as the scene.
             [world.view_size()[1]; 2]
-        } else if let Some(t) = &text {
-            t.size
+        } else if text.is_some() {
+            [1.0; 2]
         } else {
             model_size(&model, o.size)
         };
@@ -181,6 +191,7 @@ impl ImageLayer {
             sampling: CLAMPED,
             mesh: None,
             text,
+            back: None,
             versions: Vec::new(),
             calm: Vec::new(),
             visible: Vec::new(),
@@ -380,7 +391,7 @@ impl ImageLayer {
         }
         let o = &world.objects[i];
         let mut model = o.world;
-        let p = add(model.translation(), world.parallax_offset(o));
+        let p = add(add(model.translation(), world.parallax_offset(o)), world.anchor_offset(o));
         model.0[12..15].copy_from_slice(&p);
         let view = if o.props.flag("perspective", false) { &now.view.perspective } else { &now.view.flat };
         (model, model.then(view))
@@ -388,8 +399,8 @@ impl ImageLayer {
 
     fn try_draw(&mut self, r: &mut Renderer, world: &World, i: usize) -> Result<()> {
         let o = &world.objects[i];
-        if self.text.is_some() {
-            self.retype(r, world, i)?;
+        if self.text.is_some() && !self.retype(r, world, i)? {
+            return Ok(());
         }
         let effects = self.effects.iter().zip(&o.effects).any(|(c, e)| c.is_some() && e.visible);
         let wanted = r.wanted.contains(&o.id);
@@ -485,8 +496,9 @@ impl ImageLayer {
 
         if visible.is_empty() && direct {
             self.base_stage(r, world, i, 0)?;
+            self.backdrop(r, world, i, now, &screen)?;
+            let text = self.picture();
             let s = self.base[0].as_mut().unwrap();
-            let text = self.text.as_ref().map(|t| t.bound());
             let tex = textures(r, world, s, text.as_ref(), &[], true);
             r.to_screen();
             r.changed |= s.pass.bind(&r.gpu, &now.frame, &screen, &tex);
@@ -523,12 +535,16 @@ impl ImageLayer {
                 self.base_stage(r, world, i, 1)?;
                 let target = r.gpu.acquire(pw, ph, format)?;
                 r.gpu.bind_target(&target, None);
+                let text = self.picture();
+                if text.is_some() {
+                    let fill = backdrop(o).map_or([0.0; 4], |c| [c[0], c[1], c[2], o.alpha]);
+                    unsafe { r.gpu.ctx.ClearRenderTargetView(&target.rtv, &fill) };
+                }
                 let s = self.base[1].as_mut().unwrap();
-                let text = self.text.as_ref().map(|t| t.bound());
                 let tex = textures(r, world, s, text.as_ref(), &[], false);
                 // Layers that show what is below look it up by where they are on screen.
                 let d = if self.passthrough { &screen } else { &layer };
-                s.pass.blend = Blend::Normal;
+                s.pass.blend = if text.is_some() { Blend::Translucent } else { Blend::Normal };
                 changed |= s.pass.bind(&r.gpu, &now.frame, d, &tex);
                 r.draw_quad(s, &self.quad, 0)?;
                 picture = Some(target);
@@ -651,7 +667,7 @@ impl ImageLayer {
                     continue;
                 }
                 let Some(mut s) = self.base[1].take() else { return Ok(false) };
-                let text = self.text.as_ref().map(|t| t.bound());
+                let text = self.picture();
                 let tex = textures(r, world, &s, text.as_ref(), &[], false);
                 let mut d = Draw::new(if self.passthrough { layer.effect_mvp } else { layer.mvp });
                 (d.model, d.effect_mvp, d.effect_proj, d.color) = (layer.model, layer.effect_mvp, layer.effect_proj, layer.color);
@@ -730,26 +746,65 @@ impl ImageLayer {
         }
     }
 
-    /// Lays text out again if it changed, and adapts everything that depends on its size.
-    fn retype(&mut self, r: &mut Renderer, world: &World, i: usize) -> Result<()> {
+    /// Fills the box behind text, if it wants that.
+    fn backdrop(&mut self, r: &mut Renderer, world: &World, i: usize, now: &Now, screen: &Draw) -> Result<()> {
         let o = &world.objects[i];
-        let t = self.text.as_mut().unwrap();
-        if !t.update(r, world, i)? {
-            return Ok(());
+        let Some(c) = backdrop(o) else { return Ok(()) };
+        if self.back.is_none() {
+            let m = json::parse(br#"{"shader":"flat","blending":"translucent"}"#)?;
+            let mut s = r.stage(&m, None, &[], None, &Combos::new(), &HashMap::new())?;
+            s.pass.blend = Blend::Translucent;
+            self.back = Some(s);
         }
-        let size = t.size;
-        self.offset = t.offset;
+        let s = self.back.as_mut().unwrap();
+        let mut d = Draw::new(screen.mvp);
+        (d.model, d.color) = (screen.model, [c[0], c[1], c[2], o.alpha]);
+        let tex = textures(r, world, s, None, &[], true);
+        r.to_screen();
+        r.changed |= s.pass.bind(&r.gpu, &now.frame, &d, &tex);
+        r.draw_quad(s, &self.quad, 0)
+    }
+
+    /// The current text picture, for text layers.
+    fn picture(&self) -> Option<Bound> {
+        self.text.as_ref()?.picture.clone()
+    }
+
+    /// Loads a changed text picture and adapts everything that depends on its size. False if there is nothing to show.
+    fn retype(&mut self, r: &mut Renderer, world: &World, i: usize) -> Result<bool> {
+        let o = &world.objects[i];
+        let Some(b) = o.text.as_ref().filter(|b| b.rev != 0) else { return Ok(false) };
+        if self.text.as_ref().is_some_and(|t| t.rev == b.rev) {
+            return Ok(true);
+        }
+        let (format, bytes) = if b.colored { (DXGI_FORMAT_R8G8B8A8_UNORM, 4) } else { (DXGI_FORMAT_R8_UNORM, 1) };
+        let srv = r.gpu.texture(b.width, b.height, format, &[(&b.pixels, b.width * bytes)])?;
+        let size = [b.width as f32, b.height as f32];
+        let sampling = Sampling { clamp: true, ..Default::default() };
+        let picture = Some(Bound { srv, size: [size[0], size[1], size[0], size[1]], sampling, mips: 1, sheet: None, version: b.rev });
+        let old = self.text.replace(Written { rev: b.rev, colored: b.colored, picture });
+        self.material = json::parse(if b.colored { FONT_COLOR } else { FONT })?;
+        if old.is_some_and(|t| t.colored != b.colored) {
+            self.base = [None, None];
+        }
+        self.offset = b.offset;
         if size != self.size {
             self.size = size;
             self.drop_cache(r);
-            let chains = o.effects.iter().map(|e| self.chain(r, e).ok()).collect();
-            self.effects = chains;
+            self.effects = o.effects.iter().map(|e| self.chain(r, e).ok()).collect();
         }
         let mut v = corners(size[0], size[1], self.offset, [1.0; 2]).to_vec();
         v.extend_from_within(..);
         self.quad = r.gpu.static_buffer(&v, D3D11_BIND_VERTEX_BUFFER)?;
-        Ok(())
+        Ok(true)
     }
+}
+
+const FONT: &[u8] = br#"{"shader":"font","blending":"translucent","combos":{"COLORFONT":0}}"#;
+const FONT_COLOR: &[u8] = br#"{"shader":"font","blending":"translucent","combos":{"COLORFONT":1}}"#;
+/// Colour of the box behind text.
+fn backdrop(o: &Object) -> Option<V3> {
+    (o.kind == Kind::Text && o.props.flag("opaquebackground", false)).then(|| o.props.v3("backgroundcolor", [0.0; 3]))
 }
 
 const DEPTH: f32 = 20000.0;

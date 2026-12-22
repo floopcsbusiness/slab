@@ -914,8 +914,11 @@ impl System {
             index: self.counter.wrapping_sub(1),
             trail: Vec::new(),
         };
+        let given = env.instance.and_then(|n| n.get("colorn")).and_then(Val::v3);
         for i in &self.init {
             match i {
+                // The layer's own colour replaces a picked one, and tints it again when drawn.
+                Init::Color(_) | Init::Hsv { .. } | Init::Colors(_) if given.is_some() => p.color = given.unwrap(),
                 Init::Life(r) => p.life = r.one(rng),
                 Init::Size(r) => p.size = r.one(rng),
                 Init::Alpha(r) => p.alpha = r.one(rng),
@@ -1362,7 +1365,7 @@ impl System {
                             rope(&mut v, &line, look.subdivision, face[2]);
                         } else {
                             for p in &g.particles {
-                                let mut line: Vec<_> = p.trail.iter().rev().chain([&p.pos]).map(|t| (add(*t, at), p.now.2 * grow, color(p))).collect();
+                                let line: Vec<_> = p.trail.iter().rev().chain([&p.pos]).map(|t| (add(*t, at), p.now.2 * grow, color(p))).collect();
                                 // The oldest point slides towards the next, so the end does not jump.
                                 rope(&mut v, &line, look.subdivision, face[2]);
                             }

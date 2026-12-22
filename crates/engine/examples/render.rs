@@ -48,11 +48,10 @@ fn one(gpu: &Rc<Gpu>, dir: &Path, out: &Path, secs: f32) -> engine::Result<Strin
     let mut r = Renderer::new(gpu.clone(), files, Some(std::env::temp_dir().join("slab-shaders")), w, h, hdr, false)?;
     let dt = 1.0 / 30.0;
     for _ in 0..(secs / dt) as usize {
-        world.advance(dt, Input { pointer: [0.5; 2], down: false });
-        world.puppets();
-        world.transforms();
+        world.step(dt, Input { pointer: [0.5; 2], down: false });
         r.draw(&world, Spectrum::default())?;
     }
+    r.problems.append(&mut world.problems);
     let px = r.read_frame()?;
     let name = dir.file_name().unwrap().to_string_lossy().into_owned();
     std::fs::write(out.join(format!("{name}.png")), encode_png(w, h, &px)?).map_err(|e| e.to_string())?;

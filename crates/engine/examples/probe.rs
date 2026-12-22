@@ -19,6 +19,16 @@ fn main() {
                 for y in 0..ch { for x in 0..cw { let q = at(cx * cw + x, cy * ch + y); let v = *q.iter().max().unwrap(); if v > 8 { let f = v as f64; sx += (x as f64 + 0.5) * f; sy += (y as f64 + 0.5) * f; n += f; lit += 1; x0 = x0.min(x); x1 = x1.max(x); y0 = y0.min(y); y1 = y1.max(y); if v > *c.iter().max().unwrap() { c = q } } } }
                 println!("{}", if lit == 0 { "-".into() } else { format!("{:.1} {:.1} {}x{} {},{},{} {lit}", sx / n, sy / n, x1 + 1 - x0, y1 + 1 - y0, c[0], c[1], c[2]) });
             } }
+        } else if let Some(r) = p.strip_prefix("runs:") {
+            // Runs of columns with ink in the red channel inside x0,y0,x1,y1, with soft edges as fractions.
+            let v: Vec<u32> = r.split(',').map(|n| n.parse().unwrap()).collect();
+            let (mut on, mut start) = (false, 0.0);
+            for x in v[0]..=v[2] {
+                let m = (v[1]..v[3]).map(|y| at(x, y)[0]).max().unwrap() as f32 / 255.0;
+                let lit = m > 0.06 && x < v[2];
+                if lit && !on { start = x as f32 + 1.0 - m; on = true }
+                if !lit && on { let e = (v[1]..v[3]).map(|y| at(x - 1, y)[0]).max().unwrap() as f32 / 255.0; out += &format!("{:.2}-{:.2} ", start - v[0] as f32, x as f32 - 1.0 + e - v[0] as f32); on = false }
+            }
         } else if p == "colors" {
             // Centre of every distinct solid colour whose channels are all multiples of 51.
             let mut m: std::collections::BTreeMap<[u8; 3], (f64, f64, f64)> = Default::default();

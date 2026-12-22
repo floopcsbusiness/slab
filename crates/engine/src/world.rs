@@ -4,6 +4,7 @@ use crate::lighting::{self, Light};
 use crate::math::{M4, V3};
 use crate::puppet::Puppet;
 use crate::shader::Combos;
+use crate::text::{Block, Fonts};
 use crate::value::{Curve, Play, Script, Setting, User, Val};
 use formats::Result;
 use formats::json::{self, Value};
@@ -103,6 +104,8 @@ pub struct Object {
     /// Particle adjustments, by name.
     pub instance: Props,
     pub puppet: Option<Puppet>,
+    /// Laid out text, for text layers that have been visible.
+    pub text: Option<Block>,
     pub alive: bool,
     /// Local space to scene space; valid after `World::transforms`.
     pub world: M4,
@@ -172,6 +175,9 @@ pub struct World {
     pub user_rev: u32,
     pub bindings: Vec<Binding>,
     models: HashMap<String, Option<Rc<Mdl>>>,
+    fonts: Fonts,
+    /// Things that went wrong, for the log.
+    pub problems: Vec<String>,
     pub time: f64,
     pub dt: f32,
     pub input: Input,
@@ -232,6 +238,8 @@ impl World {
             user_rev: 1,
             bindings: Vec::new(),
             models: HashMap::new(),
+            fonts: Fonts::default(),
+            problems: Vec::new(),
             time: 0.0,
             dt: 0.0,
             input: Input { pointer: [0.5; 2], down: false },
@@ -299,6 +307,7 @@ impl World {
             props: Props::default(),
             instance: Props::default(),
             puppet: None,
+            text: None,
             alive: true,
             world: M4::IDENTITY,
             shown: false,
@@ -470,6 +479,23 @@ impl World {
         }
     }
 
+    /// One frame of everything that moves.
+    pub fn step(&mut self, dt: f32, input: Input) {
+        self.advance(dt, input);
+        self.puppets();
+        self.transforms();
+        self.texts();
+    }
+
+    /// Lays out visible text that changed.
+    fn texts(&mut self) {
+        for o in self.objects.iter_mut().filter(|o| o.kind == Kind::Text && o.shown) {
+            if let Err(e) = self.fonts.update(&self.files, o) {
+                self.problems.push(format!("{}: {e}", o.name));
+            }
+        }
+    }
+
     /// Moves time forward and applies keyframes.
     pub fn advance(&mut self, dt: f32, input: Input) {
         self.time += dt as f64;
@@ -592,6 +618,15 @@ impl World {
         [(at[0] - m[0] + mouse[0]) * o.parallax[0] * amount, (at[1] - m[1] + mouse[1]) * o.parallax[1] * amount, 0.0]
     }
 
+    /// Keeps layers tied to a screen edge at the same distance from it when the picture is cropped.
+    pub fn anchor_offset(&self, o: &Object) -> V3 {
+        let (Some(size), Some(Val::Text(a))) = (self.ortho, o.props.get("anchor")) else { return [0.0; 3] };
+        let view = self.view_size();
+        let crop = [(size[0] - view[0]) * 0.5, (size[1] - view[1]) * 0.5];
+        let side = |plus: &str, minus: &str| a.contains(plus) as i32 as f32 - a.contains(minus) as i32 as f32;
+        [side("left", "right") * crop[0], side("bottom", "top") * crop[1], 0.0]
+    }
+
     pub fn lights(&self) -> Vec<Light> {
         let lit = |o: &&Object| o.kind == Kind::Light && o.shown;
         self.objects
@@ -675,7 +710,8 @@ impl Object {
 
     /// Colour, brightness and alpha the way layer shaders take them.
     pub fn tint(&self) -> [f32; 4] {
-        let b = self.brightness;
+        // Text keeps its colour whatever its brightness is set to.
+        let b = if self.kind == Kind::Text { 1.0 } else { self.brightness };
         [self.color[0] * b, self.color[1] * b, self.color[2] * b, self.alpha]
     }
 }
