@@ -328,6 +328,19 @@ impl Gpu {
         }
     }
 
+    /// Gives back all memory nobody holds on to any more.
+    pub fn trim(&self) {
+        self.clear_pool();
+        unsafe {
+            self.ctx.ClearState();
+            self.ctx.Flush();
+        }
+        self.forget();
+        if let Ok(d) = self.dev.cast::<IDXGIDevice3>() {
+            unsafe { d.Trim() };
+        }
+    }
+
     pub fn clear_pool(&self) {
         self.pool.borrow_mut().clear();
     }

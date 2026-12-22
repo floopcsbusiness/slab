@@ -227,6 +227,13 @@ impl Puppet {
         }
     }
 
+    /// Gives a bone other angles against its parent for the next frame. Place and size stay.
+    pub fn turn_bone(&mut self, b: usize, angles: V3) {
+        let Some(m) = self.get_bone(b, true).filter(|_| angles.iter().all(|a| a.is_finite())) else { return };
+        let size = [0, 1, 2].map(|r| crate::math::length(m.row(r)));
+        self.set_bone(b, true, M4::trs(m.translation(), angles, size));
+    }
+
     /// Whether anything can still move without outside help.
     pub fn moving(&self) -> bool {
         self.springs.iter().any(Option::is_some) || self.layers.iter().any(|l| l.visible && l.playing && l.rate != 0.0)
@@ -315,6 +322,17 @@ mod tests {
         let at = m(&p, 1).point([15.0, 0.0, 0.0]);
         assert!((at[0] - 10.0).abs() < 1e-4 && (at[1] - 5.0).abs() < 1e-4, "{at:?}");
         assert!(!p.moving());
+    }
+
+    #[test]
+    fn scripts_turn_bones() {
+        let mut p = arm();
+        p.turn_bone(1, [0.0, 0.0, std::f32::consts::FRAC_PI_2]);
+        p.turn_bone(0, [f32::NAN; 3]);
+        p.turn_bone(9, [0.0; 3]);
+        p.advance(0.0);
+        let at = p.world[1].point([1.0, 0.0, 0.0]);
+        assert!((at[0] - 15.0).abs() < 1e-5 && (at[1] - 1.0).abs() < 1e-5, "{at:?}");
     }
 
     #[test]

@@ -101,6 +101,8 @@ struct Playing {
     informed: bool,
     /// Last orders, so they are only given when something changes.
     told: Option<(bool, bool)>,
+    /// Only shows its last picture, see `News::Asleep`.
+    asleep: bool,
     volume: f32,
 }
 
@@ -469,6 +471,11 @@ impl Host {
             for p in self.walls().filter(|p| p.folder == folder) {
                 p.wall.tell(Order::User(changes.clone()));
             }
+            for i in 0..self.areas.len() {
+                if self.areas[i].shown.as_ref().is_some_and(|p| p.asleep && p.folder == folder) {
+                    self.load(i, folder.clone());
+                }
+            }
         }
         if was.fps != now.fps {
             self.walls().for_each(|p| p.wall.tell(Order::Fps(now.fps as f32)));
@@ -659,7 +666,9 @@ impl Host {
             return;
         };
         let current = a.coming.as_ref().or(a.shown.as_ref()).map(|p| p.folder.as_str());
-        if current != Some(&folder) && a.broken != folder {
+        // A sleeping wallpaper starts anew behind its last picture.
+        let wakes = a.coming.is_none() && a.verdict.what < Do::Pause && a.shown.as_ref().is_some_and(|p| p.asleep);
+        if (current != Some(&folder) || wakes) && a.broken != folder {
             self.load(i, folder);
         }
         let volume = self.volume(self.areas[i].verdict.what);
@@ -709,7 +718,7 @@ impl Host {
             let _ = tell.send((id, n));
             let _ = unsafe { PostMessageW(Some(HWND(window as _)), WAKE, WPARAM(0), LPARAM(0)) };
         });
-        Playing { wall, folder, music: false, informed: false, told: None, volume }
+        Playing { wall, folder, music: false, informed: false, told: None, asleep: false, volume }
     }
 
     /// Starts loading a wallpaper while the old one keeps playing.
@@ -719,7 +728,7 @@ impl Host {
         let a = &mut self.areas[i];
         a.coming = None;
         // Changing back before the new one was there.
-        if a.shown.as_ref().is_some_and(|p| p.folder == folder) {
+        if a.shown.as_ref().is_some_and(|p| p.folder == folder && !p.asleep) {
             return;
         }
         match loaded {
@@ -777,7 +786,8 @@ impl Host {
                     way = (self.count.wrapping_mul(0x9E37_79B9) >> 7) as i32 % TRANSITIONS.len() as i32;
                 }
                 let a = &mut self.areas[i];
-                let old = a.shown.as_ref().filter(|_| way >= 0 && seconds > 0.0 && !a.verdict.hidden).and_then(|p| picture(&p.wall));
+                let same = a.shown.as_ref().map(|p| &p.folder) == a.coming.as_ref().map(|p| &p.folder);
+                let old = a.shown.as_ref().filter(|_| way >= 0 && seconds > 0.0 && !a.verdict.hidden && !same).and_then(|p| picture(&p.wall));
                 if old.is_none() {
                     seconds = 0.0;
                 }
@@ -793,6 +803,13 @@ impl Host {
                 (a.problem, a.retry) = (None, None);
                 self.settle(i);
                 desk::changed(self, i);
+            }
+            News::Asleep => {
+                if let Some(p) = self.areas[i].shown.as_mut().filter(|p| p.wall.id == id) {
+                    p.asleep = true;
+                }
+                // The pause may have ended in this very moment.
+                self.settle(i);
             }
             News::Failed(e) if coming => {
                 let folder = self.areas[i].coming.take().map(|p| p.folder).unwrap_or_default();

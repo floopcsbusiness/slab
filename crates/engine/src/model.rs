@@ -15,9 +15,9 @@ impl Model {
     pub fn build(r: &mut Renderer, world: &World, i: usize) -> Result<Self> {
         let o = &world.objects[i];
         let file = o.json["model"].as_str().ok_or("layer has no model")?;
-        let mdl = world.loaded(file).ok_or_else(|| format!("cannot read {file}"))?;
+        let meshes = world.meshes(file).ok_or_else(|| format!("cannot read {file}"))?;
         let mut parts = Vec::new();
-        for (n, m) in mdl.meshes.iter().enumerate() {
+        for (n, m) in meshes.iter().enumerate() {
             let material = r.files.json(&m.material)?;
             let mut c = Combos::from([("HDR".into(), r.hdr as i32)]);
             if let Some(p) = o.puppet.as_ref().filter(|_| m.skinned) {

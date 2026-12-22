@@ -8,10 +8,11 @@ use crate::text::{Block, Fonts};
 use crate::value::{Curve, Play, Script, Setting, User, Val};
 use formats::Result;
 use formats::json::{self, Value};
-use formats::mdl::Mdl;
+use formats::mdl::{Mdl, Mesh};
 use formats::source::Source;
 use formats::tex::Tex;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -295,6 +296,8 @@ pub struct World {
     free: Vec<usize>,
     defaults: HashMap<(String, usize), Rc<BTreeMap<String, Val>>>,
     models: HashMap<String, Option<Rc<Mdl>>>,
+    /// Shapes of models that layers are about to be built from.
+    shapes: RefCell<HashMap<String, Rc<Vec<Mesh>>>>,
     fonts: Fonts,
     /// Things that went wrong, for the log.
     pub problems: Vec<String>,
@@ -366,6 +369,7 @@ impl World {
             free: Vec::new(),
             defaults: HashMap::new(),
             models: HashMap::new(),
+            shapes: RefCell::default(),
             fonts: Fonts::default(),
             problems: Vec::new(),
             time: 0.0,
@@ -522,19 +526,34 @@ impl World {
         }
     }
 
-    /// Loads a model file once.
+    fn read_model(&self, name: &str) -> Option<Mdl> {
+        let mut m = Mdl::parse(&self.files.read(name)?).ok()?;
+        let bare = m.meshes.iter().map(|m| Mesh { material: m.material.clone(), skinned: m.skinned, vertices: Vec::new(), indices: Vec::new() }).collect();
+        self.shapes.borrow_mut().insert(name.into(), Rc::new(std::mem::replace(&mut m.meshes, bare)));
+        Some(m)
+    }
+
+    /// Loads a model file once. Its meshes come without points, see `meshes`.
     pub fn model(&mut self, name: &str) -> Option<Rc<Mdl>> {
         if let Some(m) = self.models.get(name) {
             return m.clone();
         }
-        let m = self.files.read(name).and_then(|b| Mdl::parse(&b).ok()).map(Rc::new);
+        let m = self.read_model(name).map(Rc::new);
         self.models.insert(name.into(), m.clone());
         m
     }
 
-    /// A model that belongs to one of the layers.
-    pub fn loaded(&self, name: &str) -> Option<Rc<Mdl>> {
-        self.models.get(name).cloned().flatten()
+    /// The full meshes of a model.
+    pub fn meshes(&self, name: &str) -> Option<Rc<Vec<Mesh>>> {
+        if !self.shapes.borrow().contains_key(name) {
+            self.read_model(name)?;
+        }
+        self.shapes.borrow().get(name).cloned()
+    }
+
+    /// Frees the meshes once the graphics card has them. Layers built later read their file again.
+    pub fn forget_meshes(&self) {
+        self.shapes.borrow_mut().clear();
     }
 
     /// Turns parent ids into indices.

@@ -253,9 +253,9 @@ const Boned = base => class extends base {
 	setLocalBoneTransform(b, m) { host.setBoneMatrix(this._[1], bone(this, b), true, m.m); }
 	getLocalBoneAngles(b) { return this.getLocalBoneTransform(b).extractEuler().multiply(Math.PI / 180); }
 	setLocalBoneAngles(b, a) {
-		const t = this.getLocalBoneTransform(b);
-		const s = [0, 4, 8].map(i => Math.hypot(t.m[i], t.m[i + 1], t.m[i + 2]));
-		this.setLocalBoneTransform(b, Mat4.compose(t.translation(), new Vec3(a).multiply(180 / Math.PI), new Vec3(...s)));
+		// Some scenes do this for hundreds of bones in every frame, so the matrices are left to the host.
+		const v = a instanceof Vec3 ? a : new Vec3(a);
+		host.turnBone(this._[1], bone(this, b), v.x, v.y, v.z);
 	}
 	getLocalBoneOrigin(b) { return this.getLocalBoneTransform(b).translation(); }
 	setLocalBoneOrigin(b, o) { const t = this.getLocalBoneTransform(b); t.translation(o); this.setLocalBoneTransform(b, t); }

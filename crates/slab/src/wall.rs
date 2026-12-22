@@ -116,6 +116,8 @@ pub enum News {
     /// Loaded and ready to be shown. Says whether it wants to know about music.
     Ready { music: bool },
     Shown,
+    /// Stood still for long and only kept its last picture. It has to be started anew to move again.
+    Asleep,
     Failed(String),
     /// Something went wrong without stopping the wallpaper.
     Problem(String),
@@ -130,6 +132,9 @@ pub struct Wall {
     orders: Sender<Order>,
     thread: u32,
 }
+
+/// A wallpaper that stands still for longer gives its memory back.
+const PATIENCE: Duration = Duration::from_secs(300);
 
 /// How many wallpapers have not finished cleaning up.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -189,6 +194,8 @@ enum Content {
     Video(Box<Video>),
     /// One page per output.
     Web(Vec<Web>),
+    /// What is left after a long pause: the picture and its size. Of web pages, what each output shows.
+    Asleep(Vec<ID3D11ShaderResourceView>, [f32; 2]),
 }
 
 /// One window and what it shows.
@@ -274,6 +281,8 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
     report(News::Ready { music: p.wants_music() });
     let timer = unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }.map_err(|e| e.to_string())?;
     let (mut running, mut last, mut due) = (true, Instant::now(), Instant::now());
+    // When to give up waiting for the pause to end.
+    let mut bed = None;
     loop {
         for order in inbox.try_iter() {
             match order {
@@ -284,6 +293,9 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
                 Order::Run { on, hidden } => {
                     if on && !running {
                         last = Instant::now();
+                    }
+                    if on != running {
+                        bed = Some(Instant::now() + PATIENCE).filter(|_| !on);
                     }
                     running = on;
                     p.hold(!on, hidden);
@@ -310,7 +322,15 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
             due += Duration::from_secs_f32(1.0 / p.pace());
             due = due.max(Instant::now());
         }
-        let wait = if active { due.saturating_duration_since(Instant::now()) } else { Duration::MAX };
+        if !active && bed.is_some_and(|b| b <= Instant::now()) {
+            bed = None;
+            match p.doze() {
+                Ok(()) => report(News::Asleep),
+                Err(e) => report(News::Problem(format!("does not fall asleep: {e}"))),
+            }
+        }
+        let next = if active { Some(due) } else { bed };
+        let wait = next.map_or(Duration::MAX, |t| t.saturating_duration_since(Instant::now()));
         sleep(timer, wait);
     }
 }
@@ -447,6 +467,7 @@ impl<'a> Player<'a> {
                     w.set_volume(if i == 0 { volume } else { 0.0 });
                 }
             }
+            Content::Asleep(..) => {}
         }
     }
 
@@ -471,6 +492,7 @@ impl<'a> Player<'a> {
             Content::Scene(s) => s.world.borrow().ortho.unwrap_or(canvas),
             Content::Video(v) => v.target().map_or(canvas, |t| [t.w as f32, t.h as f32]),
             Content::Web(_) => canvas,
+            Content::Asleep(_, own) => *own,
         };
         let [x, y, w, h] = self.look.place(canvas, own);
         [x - o.spot.origin[0] as f32, y - o.spot.origin[1] as f32, w, h].map(|v| v.round())
@@ -480,7 +502,7 @@ impl<'a> Player<'a> {
         self.setup.media
             && match &self.content {
                 Content::Scene(s) => s.wants_media(),
-                Content::Video(_) => false,
+                Content::Video(_) | Content::Asleep(..) => false,
                 Content::Web(pages) => pages.iter().any(Web::wants_media),
             }
     }
@@ -569,6 +591,7 @@ impl<'a> Player<'a> {
                 s.renderer.changed
             }
             Content::Video(v) => v.update(&self.gpu)?,
+            Content::Asleep(..) => false,
             Content::Web(pages) => {
                 for w in pages.iter() {
                     w.step()?;
@@ -611,6 +634,7 @@ impl<'a> Player<'a> {
             Content::Scene(s) => Some(s.renderer.screen.main.srv.clone()),
             Content::Video(v) => v.target().map(|t| t.srv.clone()),
             Content::Web(_) => None,
+            Content::Asleep(all, _) => all.first().cloned(),
         }
     }
 
@@ -670,7 +694,7 @@ impl<'a> Player<'a> {
                 match &mut self.content {
                     Content::Scene(s) => s.set_user(&changes),
                     Content::Web(pages) => pages.iter().for_each(|w| w.set_user(&changes)),
-                    Content::Video(_) => {}
+                    Content::Video(_) | Content::Asleep(..) => {}
                 }
                 self.look = look(&self.setup.project, &self.user);
                 self.fit()?;
@@ -713,7 +737,7 @@ impl<'a> Player<'a> {
                 }
                 pages.iter().for_each(|w| w.media(m.event, &data));
             }
-            Content::Video(_) => {}
+            Content::Video(_) | Content::Asleep(..) => {}
         }
         Ok(())
     }
@@ -729,6 +753,7 @@ impl<'a> Player<'a> {
             Content::Scene(_) => {}
             Content::Video(v) => v.play(!on),
             Content::Web(pages) => pages.iter().for_each(|w| w.pause(on, hidden)),
+            Content::Asleep(..) => {}
         }
         if on {
             // Stops listening to the computer's sound.
@@ -747,13 +772,49 @@ impl<'a> Player<'a> {
         }
         let picture = self.picture().ok_or("nothing to see yet")?;
         let mut all = Vec::new();
-        for o in &self.outputs {
+        for (i, o) in self.outputs.iter().enumerate() {
             let [w, h] = o.window.size;
             let t: Target = self.gpu.target(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, false)?;
-            self.stage.show(&t, &picture, self.placed(o), &self.look);
+            match &self.content {
+                // These pictures were taken from the screen, so they are finished.
+                Content::Asleep(all, _) if o.surface.is_none() => self.stage.show(&t, &all[i], [0.0, 0.0, w as f32, h as f32], &Look::default()),
+                _ => self.stage.show(&t, &picture, self.placed(o), &self.look),
+            }
             all.push(Picture { w, h, rgba: self.gpu.read(&t)? });
         }
         Ok(all)
+    }
+
+    /// Keeps only what is on the screen. The window goes on showing it.
+    fn doze(&mut self) -> Result<()> {
+        self.close();
+        let rest = if let Content::Web(pages) = &self.content {
+            // Hidden pages draw nothing.
+            pages.iter().for_each(|w| w.pause(true, false));
+            let shots = self.snapshot()?;
+            let mut all = Vec::new();
+            for (o, s) in self.outputs.iter_mut().zip(&shots) {
+                let picture = self.gpu.rgba(s.w, s.h, &s.rgba)?;
+                let mut curtain = o.window.surface(&self.gpu, true)?;
+                let [w, h] = o.window.size.map(|v| v as f32);
+                self.stage.show(curtain.back()?, &picture, [0.0, 0.0, w, h], &Look::default());
+                curtain.present(false)?;
+                o.window.commit()?;
+                o.curtain = Some(curtain);
+                all.push(picture);
+            }
+            Content::Asleep(all, [1.0; 2])
+        } else {
+            let own = match &self.content {
+                Content::Scene(s) => s.world.borrow().ortho.unwrap_or(self.outputs[0].spot.canvas.map(|v| v as f32)),
+                Content::Video(v) => v.target().map(|t| [t.w as f32, t.h as f32]).ok_or("no picture")?,
+                _ => return Ok(()),
+            };
+            Content::Asleep(vec![self.picture().ok_or("no picture")?], own)
+        };
+        self.content = rest;
+        self.gpu.trim();
+        Ok(())
     }
 
     fn close(&mut self) {
@@ -766,4 +827,43 @@ impl<'a> Player<'a> {
 /// The folder a wallpaper lives in, given the folder itself or a file in it.
 pub fn folder(path: &Path) -> PathBuf {
     if path.is_dir() { path.into() } else { path.parent().unwrap_or(path).into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_keeps_the_picture() {
+        let dir = std::env::temp_dir().join(format!("slab-sleep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("project.json"), r#"{"type":"scene","file":"scene.json","title":"t"}"#).unwrap();
+        std::fs::write(dir.join("scene.json"), r#"{"camera":{},"general":{"clearcolor":"0.2 0.6 1","orthogonalprojection":{"width":64,"height":36}},"objects":[]}"#).unwrap();
+        let setup = Setup {
+            id: 1,
+            project: Project::load(&dir).unwrap(),
+            assets: dir.clone(),
+            place: Place::Framed,
+            spots: vec![Spot::whole([0, 0, 64, 36])],
+            user: Map::new(),
+            fps: 30.0,
+            volume: 0.0,
+            media: false,
+            screensaver: false,
+            cache: dir.join("cache"),
+            storage: dir.join("storage"),
+        };
+        let mut p = Player::load(&setup, &|_| {}).unwrap();
+        p.frame(0.0).unwrap();
+        let before = p.snapshot().unwrap();
+        p.doze().unwrap();
+        assert!(matches!(p.content, Content::Asleep(..)));
+        p.obey(Order::User(Map::new())).unwrap();
+        p.frame(0.0).unwrap();
+        let after = p.snapshot().unwrap();
+        drop(p);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(before[0].rgba[0] != before[0].rgba[2], "shows its colour");
+        assert!(before[0].rgba == after[0].rgba);
+    }
 }

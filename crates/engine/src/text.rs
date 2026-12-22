@@ -93,6 +93,8 @@ struct Face {
 #[derive(Default)]
 pub struct Fonts {
     faces: HashMap<(String, u32), Option<Face>>,
+    /// Font files in use, shared by all sizes.
+    files: HashMap<String, Option<Arc<Vec<u8>>>>,
     /// Runs of characters that came from another font, by text and size.
     borrowed: HashMap<(Vec<char>, u32), Vec<Shaped>>,
     counter: u64,
@@ -123,8 +125,7 @@ fn system_font(name: &str) -> Option<Vec<u8>> {
 }
 
 impl Face {
-    fn new(data: Vec<u8>, points: f32) -> Option<Self> {
-        let data = Arc::new(data);
+    fn new(data: Arc<Vec<u8>>, points: f32) -> Option<Self> {
         let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
         let shaper = harfrust::Font::new(harfrust::font::Blob::from(shared), 0)?;
         let font = FontRef::from_index(&data, 0).ok()?;
@@ -398,13 +399,18 @@ impl Row {
 
 impl Fonts {
     fn face(&mut self, files: &Source, name: &str, points: f32) -> Option<&mut Face> {
-        let load = |name: &str| match name.strip_prefix("systemfont_") {
-            Some(n) => system_font(&n.to_lowercase()),
-            None => files.read(name).map(|b| b.to_vec()),
+        let kept = &mut self.files;
+        let mut load = |name: &str| {
+            let read = || match name.strip_prefix("systemfont_") {
+                Some(n) => system_font(&n.to_lowercase()),
+                None => files.read(name),
+            };
+            let data = kept.entry(name.into()).or_insert_with(|| read().map(Arc::new)).clone()?;
+            Face::new(data, points)
         };
         self.faces
             .entry((name.into(), points.to_bits()))
-            .or_insert_with(|| load(name).and_then(|d| Face::new(d, points)).or_else(|| system_font("arial").and_then(|d| Face::new(d, points))))
+            .or_insert_with(|| load(name).or_else(|| load("systemfont_arial")))
             .as_mut()
     }
 
@@ -426,7 +432,7 @@ impl Fonts {
                 continue;
             }
             // Loaded only while needed: some of these are 20 MB.
-            let Some(mut face) = std::fs::read(system_folder().join(file)).ok().and_then(|d| Face::new(d, points)) else { continue };
+            let Some(mut face) = std::fs::read(system_folder().join(file)).ok().and_then(|d| Face::new(d.into(), points)) else { continue };
             let mut i = 0;
             while i < run.len() {
                 let n = (i..run.len()).take_while(|&j| left[j] && suits(run[j]) && face.has(run[j])).count();
@@ -671,7 +677,7 @@ fn candidates() {
     let text: Vec<char> = std::env::var("CHARS").unwrap().chars().collect();
     let points: f32 = std::env::var("PT").unwrap().parse().unwrap();
     for f in std::fs::read_dir(system_folder()).unwrap().flatten() {
-        let Some(mut face) = std::fs::read(f.path()).ok().and_then(|d| Face::new(d, points)) else { continue };
+        let Some(mut face) = std::fs::read(f.path()).ok().and_then(|d| Face::new(d.into(), points)) else { continue };
         if !text.iter().all(|c| face.has(*c)) {
             continue;
         }

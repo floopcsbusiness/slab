@@ -523,6 +523,11 @@ fn host<'js>(ctx: &Ctx<'js>, world: &Rc<RefCell<World>>) -> Js<Object<'js>> {
                 p.set_bone(b as usize, local, m);
             }
         };
+        turnBone = |w, o: i32, b: i32, x: f64, y: f64, z: f64| {
+            if let Some(p) = w.objects.get_mut(o as usize).and_then(|o| o.puppet.as_mut()) {
+                p.turn_bone(b as usize, [x as f32, y as f32, z as f32]);
+            }
+        };
         matrix: Vec<f32> = |w, o: i32| {
             let off = w.middle_offset(o as usize);
             floats(M4::translate([off[0], off[1], 0.0]).then(&w.matrix(o as usize)))

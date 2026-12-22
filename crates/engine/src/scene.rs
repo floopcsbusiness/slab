@@ -91,7 +91,10 @@ impl Scene {
     }
 
     pub fn draw(&mut self) -> Result<()> {
-        self.renderer.draw(&self.world.borrow(), self.spectrum.clone())
+        let world = self.world.borrow();
+        self.renderer.draw(&world, self.spectrum.clone())?;
+        world.forget_meshes();
+        Ok(())
     }
 
     /// Whether anything in the last frame reacted to sound.

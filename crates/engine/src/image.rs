@@ -225,8 +225,9 @@ impl ImageLayer {
         }
         l.shaped = (o.props.rev, o.props.text("alignment"), uv);
         l.reshape(r)?;
-        if let Some(p) = &o.puppet {
-            l.mesh = Some(Mesh::new(r, &p.mdl.meshes, uv)?);
+        if o.puppet.is_some() {
+            let meshes = model["puppet"].as_str().and_then(|f| world.meshes(f)).ok_or("cannot read the puppet")?;
+            l.mesh = Some(Mesh::new(r, &meshes, uv)?);
         }
         for e in &o.effects {
             let chain = l.chain(r, e, o.id);

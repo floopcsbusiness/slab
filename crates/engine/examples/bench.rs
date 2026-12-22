@@ -1,4 +1,4 @@
-//! Time per frame on the processor and on the graphics card: bench <width> <height> <frames> <id or folder>...
+//! Time per frame on the processor and on the graphics card, and private memory (now, highest while loading): bench <width> <height> <frames> <id or folder>...
 use engine::gfx::Gpu;
 use engine::pass::Spectrum;
 use engine::scene::{Options, Scene};
@@ -6,6 +6,7 @@ use formats::project::Project;
 use std::time::Instant;
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes};
 
 fn cpu(process: bool) -> f64 {
@@ -14,6 +15,13 @@ fn cpu(process: bool) -> f64 {
     unsafe { _ = if process { GetProcessTimes(GetCurrentProcess(), a, b, c, d) } else { GetThreadTimes(GetCurrentThread(), a, b, c, d) } };
     let ms = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 10_000.0;
     ms(t[2]) + ms(t[3])
+}
+
+/// Private memory in MB: now and the highest so far.
+fn memory() -> [usize; 2] {
+    let mut m = PROCESS_MEMORY_COUNTERS::default();
+    unsafe { _ = GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size_of_val(&m) as u32) };
+    [m.PagefileUsage, m.PeakPagefileUsage].map(|b| b >> 20)
 }
 
 fn query(gpu: &Gpu, kind: D3D11_QUERY) -> ID3D11Query {
@@ -71,13 +79,14 @@ fn main() -> formats::Result<()> {
         }
         let f = n as f64;
         println!(
-            "{id:>12}  step {:.3} ms  draw {:.3} ms  thread {:.2} ms  process {:.2} ms  gpu {:.2} ms  changed {changed}/{n}  layers {}",
+            "{id:>12}  step {:.3} ms  draw {:.3} ms  thread {:.2} ms  process {:.2} ms  gpu {:.2} ms  changed {changed}/{n}  layers {}  memory {:?} MB",
             step / f,
             draw / f,
             (cpu(false) - c0) / f,
             (cpu(true) - p0) / f,
             on_gpu / f,
-            s.world.borrow().order.len()
+            s.world.borrow().order.len(),
+            memory()
         );
     }
     Ok(())
