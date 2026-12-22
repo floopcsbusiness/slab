@@ -355,7 +355,8 @@ impl Gpu {
                 SrcBlend: src,
                 DestBlend: dst,
                 BlendOp: D3D11_BLEND_OP_ADD,
-                SrcBlendAlpha: D3D11_BLEND_ONE,
+                // Alpha is weighted by itself too, which effects on translucent layers rely on.
+                SrcBlendAlpha: if matches!(blend, Blend::Translucent | Blend::Additive) { D3D11_BLEND_SRC_ALPHA } else { D3D11_BLEND_ONE },
                 DestBlendAlpha: if blend == Blend::Additive { D3D11_BLEND_ONE } else { D3D11_BLEND_INV_SRC_ALPHA },
                 BlendOpAlpha: D3D11_BLEND_OP_ADD,
                 RenderTargetWriteMask: if write_alpha { 15 } else { 7 },
