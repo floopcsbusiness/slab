@@ -18,6 +18,8 @@ pub mod shader;
 pub mod text;
 pub mod value;
 pub mod video;
+pub mod web;
+pub mod window;
 pub mod world;
 
 pub use formats::Result;
