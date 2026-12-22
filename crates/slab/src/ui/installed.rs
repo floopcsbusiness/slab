@@ -15,6 +15,10 @@ pub struct State {
     pub found: Vec<Rc<Entry>>,
     /// How many cards are next to each other.
     pub columns: usize,
+    /// How many the filters leave out.
+    hidden: usize,
+    /// Every tag as the settings write it and by name, the most used first.
+    tags: Vec<(String, String)>,
     /// What the list was made from.
     made_of: Option<(u64, String, Option<String>, Browser, BTreeSet<String>)>,
 }
@@ -44,6 +48,7 @@ fn matches(e: &Entry, b: &Browser, favorite: bool, words: &[&str]) -> bool {
 impl App {
     pub fn installed_page(&mut self, ui: &mut Ui) {
         let p = pal();
+        self.refresh_list();
         let side = Frame::new().fill(p.paper).inner_margin(Margin { left: 20, right: 8, top: 18, bottom: 0 });
         let left = Panel::left("where").exact_size(258.0).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| self.where_panel(ui));
         let r = left.response.rect;
@@ -57,7 +62,6 @@ impl App {
         CentralPanel::no_frame().show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 20, right: 10, top: 18, bottom: 0 }).show(ui, |ui| {
                 rising(ui, Id::unique("installed"), 0.0, |ui| {
-                    self.refresh_list();
                     self.toolbar(ui);
                     ui.add_space(6.0);
                     self.grid(ui, None);
@@ -90,6 +94,17 @@ impl App {
         if b.descending {
             found.reverse();
         }
+        let all = Browser { hidden: b.hidden.clone(), ..Default::default() };
+        self.installed.hidden = self.library.all.iter().filter(|e| !matches(e, &all, favorite(e), &[])).count();
+        let mut tags: Vec<(String, usize)> = Vec::new();
+        for t in self.library.all.iter().flat_map(|e| &e.p.tags) {
+            match tags.iter_mut().find(|x| x.0 == *t) {
+                Some(x) => x.1 += 1,
+                None => tags.push((t.clone(), 1)),
+            }
+        }
+        tags.sort_by_key(|t| std::cmp::Reverse(t.1));
+        self.installed.tags = tags.into_iter().map(|(t, _)| (format!("tag:{}", t.to_lowercase()), t)).collect();
         self.installed.found = found;
         self.installed.made_of = Some(now);
     }
@@ -393,11 +408,6 @@ impl App {
     }
 
     fn filters(&mut self, ui: &mut Ui) {
-        let hidden = {
-            let words: Vec<&str> = Vec::new();
-            let b = Browser { hidden: self.set.browser.hidden.clone(), ..Default::default() };
-            self.library.all.iter().filter(|e| !matches(e, &b, self.set.favorites.contains(&e.key), &words)).count()
-        };
         heading(ui, "Folders");
         let mut gone = None;
         let any = !self.set.browser.shelves.is_empty();
@@ -459,16 +469,8 @@ impl App {
         set(ui, "From", &[pair("from:workshop", "Workshop"), pair("from:own", "My own"), pair("from:official", "Official")]);
         set(ui, "Rated", &[pair("rating:everyone", "Everyone"), pair("rating:questionable", "Questionable"), pair("rating:mature", "Mature")]);
         set(ui, "Also", &[pair("not:favorite", "Not a favorite")]);
-        let mut tags: Vec<(String, usize)> = Vec::new();
-        for t in self.library.all.iter().flat_map(|e| &e.p.tags) {
-            match tags.iter_mut().find(|x| x.0 == *t) {
-                Some(x) => x.1 += 1,
-                None => tags.push((t.clone(), 1)),
-            }
-        }
-        tags.sort_by_key(|t| std::cmp::Reverse(t.1));
-        let tags: Vec<_> = tags.into_iter().map(|(t, _)| (format!("tag:{}", t.to_lowercase()), t)).collect();
-        set(ui, "Tags", &tags);
+        set(ui, "Tags", &self.installed.tags);
+        let hidden = self.installed.hidden;
         if hidden > 0 {
             ui.add_space(6.0);
             if ui.add(Push::new(&format!("{hidden} hidden, show")).small()).clicked() {

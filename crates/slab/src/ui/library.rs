@@ -229,11 +229,11 @@ impl Pictures {
             self.asked.remove(&job);
             let up = |(i, ms): (ColorImage, u32)| (ctx.load_texture("picture", i, TextureOptions::LINEAR), ms as f32 / 1000.0);
             let made = frames.unwrap_or_default().into_iter().map(up).collect();
-            if job.is_film() {
-                self.have.retain(|j, _| !j.is_film());
-            }
             self.have.insert(job, (made, self.now));
         }
+        // Animations are large, so only those on the screen are kept. There can be two, under the pointer and in the details.
+        let now = self.now;
+        self.have.retain(|j, (_, t)| !j.is_film() || *t + 2 >= now);
         if self.have.len() > KEEP + 20 {
             let mut old: Vec<(u64, Job)> = self.have.iter().map(|(j, (_, t))| (*t, j.clone())).collect();
             old.sort_by_key(|o| o.0);
@@ -274,10 +274,12 @@ impl Pictures {
     pub fn show(&mut self, ctx: &Context, paint: &Painter, id: Id, rect: Rect, still: Job, film: Option<Job>) {
         let tex = match film.and_then(|f| self.get(f)).filter(|f| f.len() > 1) {
             Some(f) => {
-                ctx.request_repaint_after(Duration::from_millis(30));
                 let now = ctx.time();
                 let start = ctx.data_mut(|d| *d.get_temp_mut_or(id.with("film"), now));
-                Some(f[frame(f, now - start)].0.clone())
+                let (i, left) = frame(f.iter().map(|f| f.1), now - start);
+                // Nothing changes before the next frame is due.
+                ctx.request_repaint_after(Duration::from_secs_f32(left.max(0.001)));
+                Some(f[i].0.clone())
             }
             None => self.get(still).and_then(|f| f.first()).map(|f| f.0.clone()),
         };
@@ -315,16 +317,48 @@ fn load(job: &Job) -> Option<Frames> {
     }
 }
 
-/// Which frame of an animation is on after `t` seconds.
-fn frame(all: &[(TextureHandle, f32)], t: f64) -> usize {
-    let whole: f32 = all.iter().map(|f| f.1).sum();
-    if all.len() < 2 || whole <= 0.0 {
-        return 0;
+/// Which frame of an animation is on after `t` seconds, and how many seconds it still stays. Gets how long each frame stays.
+fn frame(all: impl Iterator<Item = f32> + Clone, t: f64) -> (usize, f32) {
+    let whole: f32 = all.clone().sum();
+    if whole <= 0.0 {
+        return (0, 1.0);
     }
     let mut left = (t % whole as f64) as f32;
-    all.iter().position(|f| {
-        left -= f.1;
-        left < 0.0
-    })
-    .unwrap_or(0)
+    for (i, f) in all.enumerate() {
+        if left < f {
+            return (i, f - left);
+        }
+        left -= f;
+    }
+    (0, 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames() {
+        let all = [0.1, 0.25, 0.1].into_iter();
+        for (t, want, stays) in [(0.0, 0, 0.1), (0.05, 0, 0.05), (0.2, 1, 0.15), (0.4, 2, 0.05), (0.5, 0, 0.05), (45.2, 1, 0.15)] {
+            let (i, left) = frame(all.clone(), t);
+            assert!(i == want && (left - stays).abs() < 1e-3, "{t}: {i} {left}");
+        }
+        assert_eq!(frame([0.0, 0.0].into_iter(), 3.0), (0, 1.0));
+    }
+
+    /// The film in the details and the one under the pointer must not push each other out.
+    #[test]
+    fn two_films() {
+        let mut p = Pictures::new(&Context::default());
+        let film = |n: &str| Job::Film(n.into());
+        for n in ["a", "b", "c"] {
+            p.have.insert(film(n), (Vec::new(), p.now));
+        }
+        for _ in 0..5 {
+            p.take(&Context::default());
+            assert!(p.get(film("a")).is_some() && p.get(film("b")).is_some());
+        }
+        assert!(!p.have.contains_key(&film("c")));
+    }
 }

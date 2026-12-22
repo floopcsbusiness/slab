@@ -32,12 +32,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Interface};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -682,6 +682,31 @@ fn pointer_screen(all: &[crate::screens::Screen]) -> usize {
     all.iter().position(|s| (s.rect[0]..s.rect[0] + s.rect[2]).contains(&p.x) && (s.rect[1]..s.rect[1] + s.rect[3]).contains(&p.y)).unwrap_or(0)
 }
 
+/// Whether another window hides all of this one.
+/// shortcut: only sees a single window that hides everything, add up several when they often do it together
+fn covered(own: HWND) -> bool {
+    unsafe {
+        let place = |h| {
+            let mut r = RECT::default();
+            DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).ok().map(|_| r)
+        };
+        let Some(r) = place(own).filter(|_| GetForegroundWindow() != own) else { return false };
+        // Any of these can be see-through.
+        let ghost = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+        let hides = |h: HWND| {
+            let mut cloaked = 0u32;
+            IsWindowVisible(h).as_bool()
+                && !IsIconic(h).as_bool()
+                && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & ghost.0 == 0
+                && place(h).is_some_and(|o| o.left <= r.left && o.top <= r.top && o.right >= r.right && o.bottom >= r.bottom)
+                && DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).is_ok()
+                && cloaked == 0
+        };
+        // The order of windows can change on the way, which must not go on forever.
+        std::iter::successors(GetWindow(own, GW_HWNDPREV).ok(), |h| GetWindow(*h, GW_HWNDPREV).ok()).take(1000).any(hides)
+    }
+}
+
 /// The title bar gets the colours of the rest.
 fn title_bar(h: HWND) {
     let p = pal();
@@ -761,6 +786,11 @@ impl ApplicationHandler<Wake> for Main {
                 let size = s.window.inner_size();
                 if size.width == 0 || size.height == 0 || s.window.is_minimized().unwrap_or(false) {
                     el.set_control_flow(ControlFlow::Wait);
+                    return;
+                }
+                if covered(hwnd(&s.window)) {
+                    // Nobody says when it can be seen again, so it looks now and then.
+                    el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(250)));
                     return;
                 }
                 #[allow(unused_mut)]
