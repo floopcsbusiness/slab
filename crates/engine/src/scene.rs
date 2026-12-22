@@ -29,6 +29,8 @@ pub struct Options {
     pub screensaver: bool,
     /// Whether scripts get told about music.
     pub media: bool,
+    /// The scene file with changes that are not saved yet.
+    pub draft: Option<Vec<u8>>,
 }
 
 pub struct Scene {
@@ -43,7 +45,11 @@ pub struct Scene {
 
 impl Scene {
     pub fn load(gpu: &Rc<Gpu>, project: &Project, assets: &Path, options: Options) -> Result<Self> {
-        let files = Rc::new(Source::open(&project.content, &[assets.to_owned()])?);
+        let mut files = Source::open(&project.content, &[assets.to_owned()])?;
+        if let Some(d) = options.draft {
+            files = files.with_draft(&project.file, d);
+        }
+        let files = Rc::new(files);
         let mut list: Map<String, Value> = project.properties.clone();
         for (k, v) in json::parse(COMMON)?.as_object().into_iter().flatten() {
             list.entry(k.clone()).or_insert_with(|| serde_json::json!({ "type": "hidden", "value": v }));

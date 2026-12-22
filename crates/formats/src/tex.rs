@@ -181,9 +181,45 @@ impl<'a> Tex<'a> {
     }
 }
 
+/// Puts PNG or JPEG files of one size into a texture file. Several become an animation, with seconds per picture.
+pub fn wrap(images: &[Vec<u8>], [w, h]: [u32; 2], times: &[f32]) -> Vec<u8> {
+    let moves = images.len() > 1;
+    let mut b = b"TEXV0005\0TEXI0001\0".to_vec();
+    let put = |b: &mut Vec<u8>, all: &[u32]| all.iter().for_each(|v| b.extend(v.to_le_bytes()));
+    put(&mut b, &[0, FLAG_CLAMP | if moves { FLAG_ANIMATED } else { 0 }, w, h, w, h, 0xFF00_0000]);
+    b.extend(b"TEXB0004\0");
+    // The kind of file, in the numbers of the FreeImage library.
+    let kind = if images.first().is_some_and(|i| i.starts_with(&[0xFF, 0xD8])) { 2 } else { 13 };
+    put(&mut b, &[images.len() as u32, kind, 0]);
+    for i in images {
+        put(&mut b, &[1, w, h, 0, 0, i.len() as u32]);
+        b.extend(i);
+    }
+    if moves {
+        b.extend(b"TEXS0003\0");
+        put(&mut b, &[images.len() as u32, w, h]);
+        for i in 0..images.len() {
+            put(&mut b, &[i as u32]);
+            let time = times.get(i).copied().unwrap_or(0.1);
+            [time, 0.0, 0.0, w as f32, 0.0, 0.0, h as f32].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        }
+    }
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_pictures_come_back() {
+        let one = wrap(&[vec![0xFF, 0xD8, 1, 2]], [30, 20], &[]);
+        let t = Tex::parse(&one).unwrap();
+        assert_eq!((t.encoded, t.image, t.frames.len(), &t.images[0][0].bytes().unwrap()[..]), (true, [30, 20], 0, &[0xFF, 0xD8, 1, 2][..]));
+        let two = wrap(&[vec![1], vec![2]], [8, 4], &[0.5, 0.25]);
+        let t = Tex::parse(&two).unwrap();
+        assert_eq!((t.images.len(), t.frame_size, t.frames[1].time, t.frames[1].image, t.frames[1].axis_x, t.frames[1].axis_y), (2, [8, 4], 0.25, 1, [8.0, 0.0], [0.0, 4.0]));
+    }
 
     fn sample(lz4: bool) -> Vec<u8> {
         let px = [7u8; 2 * 2 * 4];

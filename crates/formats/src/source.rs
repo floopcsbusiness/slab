@@ -10,6 +10,8 @@ pub struct Source {
     shared: Vec<PathBuf>,
     /// Folders of shared effects in use, which carry their own shaders and materials.
     extra: RefCell<Vec<PathBuf>>,
+    /// A file with changes that are not saved yet.
+    draft: Option<(String, Vec<u8>)>,
 }
 
 /// Joins a wallpaper-supplied path, refusing anything that could leave `root`.
@@ -24,10 +26,19 @@ impl Source {
     pub fn open(dir: &Path, shared: &[PathBuf]) -> Result<Self> {
         let pkg = dir.join("scene.pkg");
         let pkg = if pkg.is_file() { Some(pkg) } else { Some(dir.join("gifscene.pkg")).filter(|p| p.is_file()) };
-        Ok(Self { dir: dir.into(), package: pkg.map(|p| Package::open(&p)).transpose()?, shared: shared.to_vec(), extra: Default::default() })
+        Ok(Self { dir: dir.into(), package: pkg.map(|p| Package::open(&p)).transpose()?, shared: shared.to_vec(), extra: Default::default(), draft: None })
+    }
+
+    /// Uses these contents instead of what the file says.
+    pub fn with_draft(mut self, name: &str, text: Vec<u8>) -> Self {
+        self.draft = Some((name.into(), text));
+        self
     }
 
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+        if let Some((_, b)) = self.draft.as_ref().filter(|d| d.0 == name) {
+            return Some(b.clone());
+        }
         if let Some(b) = self.package.as_ref().and_then(|p| p.read(name)) {
             return Some(b);
         }

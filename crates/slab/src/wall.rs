@@ -353,7 +353,7 @@ impl<'a> Player<'a> {
         let (stored, storage) = Stored::open(setup);
         let content = match project.kind {
             Kind::Scene => {
-                let options = Options { size: first.spot.canvas, user: setup.user.clone(), cache: Some(shaders), storage, screensaver: setup.screensaver, media: setup.media };
+                let options = Options { size: first.spot.canvas, user: setup.user.clone(), cache: Some(shaders), storage, screensaver: setup.screensaver, media: setup.media, draft: None };
                 Content::Scene(Box::new(Scene::load(&gpu, project, &setup.assets, options)?))
             }
             Kind::Video => {

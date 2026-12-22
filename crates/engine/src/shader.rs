@@ -36,6 +36,77 @@ pub struct UniformInfo {
     pub default: Option<Vec<f32>>,
 }
 
+/// Something about a shader that people can set, as its author described it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dial {
+    /// What wallpapers call it.
+    pub name: String,
+    /// Words for people, or the name of such words.
+    pub label: String,
+    pub default: Vec<f32>,
+    pub what: DialKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DialKind {
+    /// Between two numbers.
+    Range([f32; 2]),
+    /// Radians.
+    Angle,
+    Color,
+    /// Builds the shader differently. Choices are pairs of words and number; none means on or off.
+    Choice(Vec<(String, i32)>),
+    /// Another way to blend, in the order of `BLENDMODE`.
+    Blend,
+    /// A picture in one of the texture slots.
+    Texture(usize),
+}
+
+impl Dial {
+    fn choice(v: &Value) -> Option<Self> {
+        let number = |v: &Value| json::num(v).map(|n| n as i32);
+        let choices = match &v["options"] {
+            Value::Object(o) => o.iter().filter_map(|(k, v)| Some((k.clone(), number(v)?))).collect(),
+            Value::Array(a) => a.iter().filter_map(|v| Some((v.to_string(), number(v)?))).collect(),
+            _ => Vec::new(),
+        };
+        let what = if v["type"] == "imageblending" { DialKind::Blend } else { DialKind::Choice(choices) };
+        Some(Self { name: v["combo"].as_str()?.to_uppercase(), label: v["material"].as_str()?.into(), default: vec![number(&v["default"]).unwrap_or(0) as f32], what })
+    }
+
+    fn uniform(v: &Value) -> Option<Self> {
+        let name = v["material"].as_str().filter(|_| json::boolean(&v["hidden"]) != Some(true))?;
+        let default = json::floats(&v["default"]).unwrap_or(vec![0.0]);
+        let range = json::floats(&v["range"]).filter(|r| r.len() == 2 && r[0] < r[1]);
+        let turns = json::boolean(&v["direction"]) == Some(true) || v["conversion"] == "rad2deg";
+        let what = match range {
+            _ if v["type"] == "color" => DialKind::Color,
+            _ if turns => DialKind::Angle,
+            Some(r) => DialKind::Range([r[0], r[1]]),
+            None => {
+                let most = default.iter().fold(1f32, |a, v| a.max(v.abs() * 2.0));
+                DialKind::Range([if default.iter().any(|v| *v < 0.0) { -most } else { 0.0 }, most])
+            }
+        };
+        Some(Self { name: name.into(), label: v["label"].as_str().unwrap_or(name).into(), default, what })
+    }
+}
+
+/// What can be set about an effect, for each of its passes.
+pub fn dials(files: &Source, effect: &str) -> Result<Vec<Vec<Dial>>> {
+    if let Some((folder, _)) = effect.rsplit_once('/') {
+        files.also(folder);
+    }
+    let file = files.json(effect)?;
+    let one = |pass: &Value| -> Result<Vec<Dial>> {
+        // Passes that only copy have no material.
+        let Some(m) = pass["material"].as_str() else { return Ok(Vec::new()) };
+        let m = files.json(m)?;
+        Ok(Source2::load(files, m["passes"][0]["shader"].as_str().ok_or("material has no shader")?)?.dials)
+    };
+    file["passes"].as_array().ok_or("effect has no passes")?.iter().map(one).collect()
+}
+
 #[derive(Default)]
 pub struct TextureInfo {
     pub default: Option<String>,
@@ -54,6 +125,7 @@ pub struct Source2 {
     combos: Vec<Combo>,
     pub uniforms: HashMap<String, UniformInfo>,
     pub textures: BTreeMap<usize, TextureInfo>,
+    pub dials: Vec<Dial>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -110,6 +182,7 @@ impl Source2 {
             combos: Vec::new(),
             uniforms: HashMap::new(),
             textures: BTreeMap::new(),
+            dials: Vec::new(),
         };
         for text in [s.vert.clone(), s.frag.clone()] {
             text.lines().for_each(|l| s.annotation(l));
@@ -124,6 +197,7 @@ impl Source2 {
             if let Some(name) = v["combo"].as_str() {
                 let name = name.to_uppercase();
                 if !self.combos.iter().any(|c| c.name == name) {
+                    self.dials.extend(Dial::choice(&v));
                     self.combos.push(Combo { name, default: json::num(&v["default"]).unwrap_or(0.0) as i32 });
                 }
             }
@@ -137,6 +211,10 @@ impl Source2 {
         let v = json::parse(note.trim().as_bytes()).unwrap_or(Value::Null);
         if ty.starts_with("sampler") {
             let Some(slot) = slot_of(&name) else { return };
+            let words = v["label"].as_str().or(v["material"].as_str()).filter(|_| json::boolean(&v["hidden"]) != Some(true));
+            if let Some(w) = words.filter(|_| slot > 0 && !self.textures.contains_key(&slot)) {
+                self.dials.push(Dial { name, label: w.into(), default: vec![0.0], what: DialKind::Texture(slot) });
+            }
             let t = self.textures.entry(slot).or_default();
             let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
             t.default = t.default.take().or(text("default"));
@@ -150,6 +228,9 @@ impl Source2 {
             }
         } else if !self.uniforms.contains_key(&name) || v.is_object() {
             let info = UniformInfo { material: v["material"].as_str().map(str::to_lowercase), default: json::floats(&v["default"]) };
+            if let Some(d) = Dial::uniform(&v).filter(|d| !self.dials.iter().any(|x| x.name.eq_ignore_ascii_case(&d.name))) {
+                self.dials.push(d);
+            }
             self.uniforms.insert(name, info);
         }
     }
@@ -762,6 +843,17 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dials_from_notes() {
+        let d = |t: &str| Dial::uniform(&json::parse(t.as_bytes()).unwrap());
+        assert_eq!(d(r#"{"material":"Speed","label":"x","default":0.1,"range":[0,2]}"#), Some(Dial { name: "Speed".into(), label: "x".into(), default: vec![0.1], what: DialKind::Range([0.0, 2.0]) }));
+        assert_eq!(d(r#"{"material":"tint","default":"1 0 0","type":"color"}"#).unwrap().what, DialKind::Color);
+        assert_eq!(d(r#"{"material":"way","default":0,"direction":true}"#).unwrap().what, DialKind::Angle);
+        assert_eq!(d(r#"{"material":"a","hidden":true}"#), None);
+        let c = Dial::choice(&json::parse(br#"{"material":"m","combo":"kernel","options":{"a":0,"b":2},"default":2}"#).unwrap()).unwrap();
+        assert_eq!((c.name.as_str(), c.default[0], c.what), ("KERNEL", 2.0, DialKind::Choice(vec![("a".into(), 0), ("b".into(), 2)])));
+    }
 
     #[test]
     fn splits_globals_and_marks_them_static() {

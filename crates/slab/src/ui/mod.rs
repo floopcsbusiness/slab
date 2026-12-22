@@ -2,6 +2,7 @@
 mod details;
 #[cfg(feature = "drive")]
 mod drive;
+mod editor;
 mod fonts;
 mod installed;
 mod kit;
@@ -51,7 +52,7 @@ pub enum Page {
     Settings,
 }
 
-const PAGES: [(Page, &str); 4] = [(Page::Installed, "Installed"), (Page::Workshop, "Workshop"), (Page::Playlists, "Playlists"), (Page::Settings, "Settings")];
+const PAGES: [(Page, &str); 5] = [(Page::Installed, "Installed"), (Page::Workshop, "Workshop"), (Page::Playlists, "Playlists"), (Page::Editor, "Editor"), (Page::Settings, "Settings")];
 
 /// Something that came from outside the window.
 enum Wake {
@@ -72,6 +73,14 @@ pub enum Chosen {
     Property(String, String),
     Steam,
     Folder,
+    /// Something to make a new wallpaper from.
+    Wallpaper,
+    /// A picture or sound for the wallpaper being edited.
+    Layer,
+    /// A picture for an effect.
+    Texture,
+    /// What the wallpaper being edited looks like in lists.
+    Preview,
 }
 
 /// Something to confirm before it happens.
@@ -124,10 +133,12 @@ pub struct App {
     pub playlists: playlists::State,
     pub options: options::State,
     pub workshop: workshop::State,
+    pub editor: editor::State,
+    gpu: Rc<Gpu>,
 }
 
 impl App {
-    fn new(ctx: &Context, link: Link, window: HWND, page: Page) -> Self {
+    fn new(ctx: &Context, gpu: Rc<Gpu>, link: Link, window: HWND, page: Page) -> Self {
         let set = link.state.settings.clone().unwrap_or_default();
         let pick = link.state.shown.first().map(|s| s.folder.clone()).filter(|f| !f.is_empty());
         let mut on = BOOL(1);
@@ -155,6 +166,8 @@ impl App {
             playlists: Default::default(),
             options: Default::default(),
             workshop: Default::default(),
+            editor: Default::default(),
+            gpu,
         }
     }
 
@@ -208,6 +221,10 @@ impl App {
                 self.library.look(self.set.steam(), places(&self.set));
             }
             Chosen::Steam => self.say("That folder has no steamapps folder in it", true),
+            Chosen::Wallpaper => self.make_from(p),
+            Chosen::Layer => self.add_file(&p),
+            Chosen::Texture => self.set_texture(&p),
+            Chosen::Preview => self.set_preview(&p),
             Chosen::Folder => {
                 if !self.set.general.folders.contains(&text) {
                     self.set.general.folders.push(text);
@@ -259,12 +276,14 @@ impl App {
         self.hear_steam();
         self.header(ui);
         self.both(ui);
+        self.dropped(&ctx);
         let page = self.page;
         CentralPanel::no_frame().show(ui, |ui| match page {
             Page::Workshop => self.workshop_page(ui),
             Page::Playlists => self.playlists_page(ui),
             Page::Settings => self.options_page(ui),
-            _ => self.installed_page(ui),
+            Page::Editor => self.editor_page(ui),
+            Page::Installed => self.installed_page(ui),
         });
         self.welcome(&ctx);
         self.questions(&ctx);
@@ -548,7 +567,7 @@ impl Main {
         let painter = paint::Painter::new(&gpu, &engine::shader::Cache { dir: Some(shaders) })?;
         let mut input = egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, el, Some(window.scale_factor() as f32), window.theme(), Some(16384));
         input.init_accesskit(el, &window, self.proxy.clone());
-        let mut app = App::new(&self.ctx, link, handle, self.page);
+        let mut app = App::new(&self.ctx, gpu.clone(), link, handle, self.page);
         app.system_dark = window.theme() != Some(winit::window::Theme::Light);
         Ok(Shell { window, gpu, chain, back: None, painter, input, app, painted: None })
     }
@@ -580,6 +599,9 @@ impl Shell {
             self.back = Some(self.gpu.wrap_target(t, false)?);
         }
         let back = self.back.as_ref().ok_or("interface")?;
+        if let Some(srv) = app.editor.seen.take() {
+            self.painter.put(editor::VIEW, srv);
+        }
         let paper = pal().paper;
         let c = paper.to_array().map(|v| v as f32 / 255.0);
         unsafe { self.gpu.ctx.ClearRenderTargetView(&back.rtv, &c) };
@@ -598,6 +620,7 @@ impl Shell {
 
     /// Remembers where the window was.
     fn leave(&mut self) {
+        self.app.save_work();
         let b = &mut self.app.set.browser;
         b.maximized = self.window.is_maximized();
         if !b.maximized && !self.window.is_minimized().unwrap_or(false) {

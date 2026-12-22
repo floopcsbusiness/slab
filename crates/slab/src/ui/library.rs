@@ -242,6 +242,11 @@ impl Pictures {
         }
     }
 
+    /// Reads a file again the next time, because it changed.
+    pub fn forget(&mut self, file: &Path) {
+        self.have.retain(|j, _| !matches!(j, Job::Still(p) | Job::Film(p) if p == file));
+    }
+
     /// The picture, or `None` while it is loading. A picture that cannot be read has no frames.
     pub fn get(&mut self, job: Job) -> Option<&[(TextureHandle, f32)]> {
         let now = self.now;

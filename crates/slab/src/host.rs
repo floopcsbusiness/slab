@@ -341,6 +341,7 @@ impl Host {
                 }
                 self.change(s);
             }
+            Ask::Reload(folder) => self.restart(Some(&folder)),
             Ask::Do(a) => self.perform(a, None),
             Ask::Pause(on) => {
                 self.paused = on.unwrap_or(!self.paused);

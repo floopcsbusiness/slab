@@ -33,6 +33,8 @@ pub enum Ask {
     /// Plays a wallpaper in a window of its own.
     Window { folder: String, title: String, rect: [i32; 4] },
     CloseWindows,
+    /// The files of a wallpaper changed.
+    Reload(String),
     Quit,
 }
 

@@ -5,6 +5,7 @@ mod desk;
 mod host;
 mod hotkeys;
 mod install;
+mod make;
 mod music;
 mod original;
 mod rules;

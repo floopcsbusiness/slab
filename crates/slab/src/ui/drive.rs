@@ -26,6 +26,19 @@ pub struct Drive {
     folder: std::path::PathBuf,
 }
 
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
 const STEP: f64 = 1.0 / 60.0;
 
 impl Drive {
@@ -131,6 +144,7 @@ impl Drive {
                 }
             }
             "type" => raw.events.push(Event::Text(rest.into())),
+            "drop" => raw.dropped_files.push(std::sync::Arc::new(Dropped(rest.into()))),
             "zoom" => raw.viewports.values_mut().for_each(|v| v.native_pixels_per_point = rest.parse().ok()),
             "shot" => self.shot = Some(rest.into()),
             "names" => SEEN.with_borrow(|s| println!("{}", s.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" | "))),

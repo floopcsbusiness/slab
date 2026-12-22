@@ -239,15 +239,12 @@ pub const PLUS: Icon = ".........|...###...|...###...|.#######.|.#######.|.#####
 pub const CLOSE: Icon = ".........|.##...##.|.###.###.|..#####..|...###...|..#####..|.###.###.|.##...##.|.........";
 pub const CHECK: Icon = "........#|.......##|......###|#....###.|##..###..|######...|.####....|..##.....|.........";
 pub const SEARCH: Icon = "..####...|.##..##..|##....##.|##....##.|.##..##..|..#####..|.....###.|......###|.......##";
-pub const GEAR: Icon = "...#.#...|.#.###.#.|..#...#..|###...###|.##...##.|###...###|..#...#..|.#.###.#.|...#.#...";
 pub const DOWN: Icon = ".........|.........|.##...##.|.###.###.|..#####..|...###...|....#....|.........|.........";
 pub const UP: Icon = ".........|.........|....#....|...###...|..#####..|.###.###.|.##...##.|.........|.........";
 pub const LINK: Icon = "....#####|......###|.###.####|.#...##.#|.#..##..#|.#.##....|.#.....#.|.#.....#.|.#######.";
 pub const PENCIL: Icon = "......##.|.....####|....#####|...#####.|..#####..|.#####...|.####....|.##......|.........";
 pub const SCREEN: Icon = ".........|#########|#.......#|#.......#|#.......#|#########|....#....|..#####..|.........";
 pub const REFRESH: Icon = "..#####.#|.##...###|##...####|##.......|.........|.......##|####...##|###...##.|#.#####..";
-pub const GRIP: Icon = "..#...#..|.........|..#...#..|.........|..#...#..|.........|..#...#..|.........|..#...#..";
-pub const DOWNLOAD: Icon = "....#....|....#....|....#....|.#..#..#.|..#.#.#..|...###...|....#....|.........|.#######.";
 pub const KEYS: Icon = ".........|#########|#.#.#.#.#|#.......#|#.#.#.#.#|#.......#|#..###..#|#########|.........";
 pub const LIST: Icon = ".........|##.######|##.######|.........|##.######|##.######|.........|##.######|##.######";
 pub const EYE: Icon = ".........|..#####..|.#.....#.|#...#...#|#..###..#|#...#...#|.#.....#.|..#####..|.........";
@@ -604,13 +601,15 @@ pub fn choose<T: PartialEq + Clone>(ui: &mut Ui, salt: &str, value: &mut T, opti
     ring(ui, rect, &r);
     let mut changed = false;
     let frame = Frame::new().fill(p.paper).stroke(Stroke::new(2.0, p.ink));
-    Popup::from_toggle_button_response(&r).frame(frame).gap(4.0).width(rect.width()).show(|ui| {
+    let long = options.len() > 14;
+    Popup::from_toggle_button_response(&r).close_behavior(PopupCloseBehavior::CloseOnClickOutside).frame(frame).gap(4.0).width(rect.width()).show(|ui| {
         let t = appear(ui.ctx(), id.with("list"), 0.0, 0.2, LIFT);
         ui.multiply_opacity(t);
         ui.spacing_mut().item_spacing.y = 0.0;
+        let (find, mut enter) = if long { finder(ui, id) } else { Default::default() };
         ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
-            for (i, (v, s)) in options.iter().enumerate() {
-                if row(ui, id.with(i), s, v == value).clicked() {
+            for (i, (v, s)) in options.iter().enumerate().filter(|(_, o)| o.1.to_lowercase().contains(&find)) {
+                if row(ui, id.with(i), s, v == value).clicked() || std::mem::take(&mut enter) {
                     *value = v.clone();
                     changed = true;
                     ui.close();
@@ -619,6 +618,21 @@ pub fn choose<T: PartialEq + Clone>(ui: &mut Ui, salt: &str, value: &mut T, opti
         });
     });
     changed
+}
+
+/// A line above a long menu to look for something in it, and whether Enter was pressed to take the first match.
+/// Empty again whenever the menu opens.
+pub fn finder(ui: &mut Ui, id: Id) -> (String, bool) {
+    let key = id.with("find");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let (mut s, last) = ui.data(|d| d.get_temp::<(String, u64)>(key)).filter(|(_, last)| last + 2 >= pass).unwrap_or_default();
+    let r = field(ui, &mut s, "Search", ui.available_width(), Some(SEARCH));
+    if last == 0 {
+        r.request_focus();
+    }
+    let find = s.to_lowercase();
+    ui.data_mut(|d| d.insert_temp(key, (s, pass)));
+    (find, r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
 }
 
 /// One line of a menu.

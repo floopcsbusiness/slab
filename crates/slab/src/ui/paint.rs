@@ -37,7 +37,6 @@ pub struct Painter {
     vertices: (ID3D11Buffer, usize),
     indices: (ID3D11Buffer, usize),
     pictures: HashMap<TextureId, Picture>,
-    count: u64,
 }
 
 impl Painter {
@@ -73,17 +72,13 @@ impl Painter {
             vertices: (gpu.dynamic_buffer(1 << 18, D3D11_BIND_VERTEX_BUFFER)?, 1 << 18),
             indices: (gpu.dynamic_buffer(1 << 17, D3D11_BIND_INDEX_BUFFER)?, 1 << 17),
             pictures: HashMap::new(),
-            count: 0,
             gpu: gpu.clone(),
         })
     }
 
     /// Makes a picture available to the interface.
-    pub fn add(&mut self, srv: ID3D11ShaderResourceView) -> TextureId {
-        self.count += 1;
-        let id = TextureId::User(self.count);
+    pub fn put(&mut self, id: TextureId, srv: ID3D11ShaderResourceView) {
         self.pictures.insert(id, Picture { tex: None, srv, sharp: false });
-        id
     }
 
     pub fn remove(&mut self, id: TextureId) {

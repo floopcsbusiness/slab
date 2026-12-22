@@ -87,6 +87,7 @@ pub fn floats(v: &Value) -> Option<Vec<f32>> {
             let v: Vec<f32> = s.split([' ', ',', '\t']).filter(|p| !p.is_empty()).map_while(|p| p.parse().ok()).take(4).collect();
             (!v.is_empty()).then_some(v)
         }
+        Value::Array(a) => a.iter().map(|v| num(v).map(|n| n as f32)).collect::<Option<Vec<_>>>().filter(|v| !v.is_empty()),
         _ => num(v).map(|n| vec![n as f32]),
     }
 }

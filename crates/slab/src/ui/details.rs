@@ -97,7 +97,7 @@ fn direct(url: &str) -> &str {
     url.trim().split("linkfilter/?url=").last().unwrap_or(url)
 }
 
-fn flat(html: &str) -> String {
+pub fn flat(html: &str) -> String {
     pieces(html).into_iter().filter_map(|p| match p { Piece::Text(t) | Piece::Link(t, _) => Some(t), Piece::Line => None }).collect::<Vec<_>>().join(" ")
 }
 
@@ -130,14 +130,19 @@ pub fn bytes(n: u64) -> String {
 }
 
 impl App {
-    fn read_details(&mut self, e: &Entry) {
+    /// Reads the words the original has for things, once.
+    pub fn read_words(&mut self) {
         if self.details.known.is_none() {
             // Labels every wallpaper may use; the original is installed, so its own words are at hand.
             let file = self.set.steam().map(|s| formats::steam::Library::locate(&s)).and_then(|l| l.assets()).map(|a| a.with_file_name("locale").join("ui_en-us.json"));
             let all = file.and_then(|f| std::fs::read(f).ok()).and_then(|b| json::parse(&b).ok()).unwrap_or_default();
-            let all = all.as_object().into_iter().flatten().filter(|(k, _)| k.starts_with("ui_browse_prop") || k.starts_with("ui_editor_prop"));
+            let all = all.as_object().into_iter().flatten().filter(|(k, _)| k.starts_with("ui_browse_prop") || k.starts_with("ui_editor_"));
             self.details.known = Some(all.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect());
         }
+    }
+
+    fn read_details(&mut self, e: &Entry) {
+        self.read_words();
         if self.details.of == e.key {
             return;
         }
@@ -153,7 +158,7 @@ impl App {
     }
 
     /// What a label says, whether it is written out or only named.
-    fn words(&self, raw: &str) -> String {
+    pub fn words(&self, raw: &str) -> String {
         let d = &self.details;
         let named = d.texts.get(raw).and_then(Value::as_str).or_else(|| d.known.as_ref()?.get(raw).map(String::as_str));
         named.map_or_else(|| raw.strip_prefix("ui_").map_or(raw.to_owned(), |r| r.replace('_', " ")), str::to_owned)
@@ -238,6 +243,9 @@ impl App {
                 if Push::icon(TRASH).named(ui, "Unsubscribe").clicked() {
                     self.ask_unsubscribe(e.p.id.parse().unwrap_or(0), &e.p.title);
                 }
+            }
+            if e.origin == Origin::Own && Push::icon(PENCIL).named(ui, "Edit").clicked() {
+                self.edit(&e.p.dir);
             }
             if e.origin == Origin::Own && Push::icon(TRASH).named(ui, "Delete").clicked() {
                 self.question = Some(Question {
