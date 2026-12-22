@@ -341,6 +341,16 @@ impl Host {
                 }
                 self.change(s);
             }
+            Ask::Options { screen, values } => {
+                let key = self.area_key(screen.as_deref());
+                let mut s = self.settings.clone();
+                for a in self.areas.iter().filter(|a| key.as_ref().is_none_or(|k| *k == a.key)) {
+                    if let Some(p) = a.coming.as_ref().or(a.shown.as_ref()) {
+                        s.wallpapers.entry(p.folder.clone()).or_default().extend(values.clone());
+                    }
+                }
+                self.change(s);
+            }
             Ask::Reload(folder) => self.restart(Some(&folder)),
             Ask::Do(a) => self.perform(a, None),
             Ask::Pause(on) => {

@@ -24,6 +24,8 @@ pub enum Ask {
     /// Shows a wallpaper or playlist on one screen, or everywhere.
     Show { screen: Option<String>, what: Action },
     Clear { screen: Option<String> },
+    /// Changes options of the wallpapers now on one screen, or everywhere.
+    Options { screen: Option<String>, values: serde_json::Map<String, Value> },
     Do(Action),
     /// Turns something on, off, or around.
     Pause(Option<bool>),
@@ -181,6 +183,12 @@ pub fn command(a: &[String]) -> Option<Ask> {
                 None => Ask::Show { screen, what: Action::Wallpaper(folder) },
             }
         }
+        "applyproperties" => {
+            // The original wraps the JSON as `RAW~(...)~END`.
+            let text = value("-properties")?;
+            let text = text.trim().strip_prefix("RAW~(").and_then(|t| t.strip_suffix(")~END")).unwrap_or(&text);
+            Ask::Options { screen, values: serde_json::from_str(text).ok()? }
+        }
         "quit" => Ask::Quit,
         _ => return None,
     })
@@ -197,6 +205,9 @@ mod tests {
         assert_eq!(c("openPlaylist -playlist Night -monitor 1"), Some(Ask::Show { screen: Some("1".into()), what: Action::Playlist("Night".into()) }));
         assert_eq!(c("openWallpaper"), None);
         assert_eq!(c("nonsense"), None);
+        let values = serde_json::from_str(r#"{"rate":2}"#).unwrap();
+        assert_eq!(c(r#"applyProperties -properties RAW~({"rate":2})~END"#), Some(Ask::Options { screen: None, values }));
+        assert_eq!(c("applyProperties -properties {broken"), None);
         let Some(Ask::Window { folder, rect, .. }) = c(r"openWallpaper -file C:\none\x\scene.pkg -playInWindow t -width 640") else { panic!() };
         assert_eq!((folder.as_str(), rect), (r"C:\none\x", [100, 100, 640, 720]));
     }
