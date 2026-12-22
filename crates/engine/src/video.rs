@@ -194,6 +194,21 @@ impl Video {
         if d.is_finite() { d } else { 0.0 }
     }
 
+    /// Pictures per second, once known.
+    pub fn fps(&self) -> Option<f32> {
+        let v = unsafe { self.engine.GetStreamAttribute(self.stream()?, &MF_MT_FRAME_RATE) }.ok()?;
+        let (n, d) = unsafe { (v.Anonymous.Anonymous.Anonymous.uhVal >> 32, v.Anonymous.Anonymous.Anonymous.uhVal & 0xFFFF_FFFF) };
+        (d > 0 && n > 0).then(|| (n as f32 / d as f32).clamp(1.0, 240.0))
+    }
+
+    fn stream(&self) -> Option<u32> {
+        let n = unsafe { self.engine.GetNumberOfStreams() }.ok()?;
+        (0..n).find(|i| {
+            let kind = unsafe { self.engine.GetStreamAttribute(*i, &MF_MT_MAJOR_TYPE) };
+            kind.is_ok_and(|v| unsafe { !v.Anonymous.Anonymous.Anonymous.puuid.is_null() && *v.Anonymous.Anonymous.Anonymous.puuid == MFMediaType_Video })
+        })
+    }
+
     /// How often the end was reached.
     pub fn ends(&self) -> u32 {
         self.signals.ends.load(Relaxed) + self.rounds.get()

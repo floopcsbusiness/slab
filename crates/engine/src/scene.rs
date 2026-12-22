@@ -38,6 +38,7 @@ pub struct Scene {
     files: Rc<Source>,
     sounds: Sounds,
     spectrum: Spectrum,
+    media: bool,
 }
 
 impl Scene {
@@ -67,7 +68,9 @@ impl Scene {
             world.borrow_mut().problems.push(e);
             None
         });
-        Ok(Self { world, renderer, scripts, files, sounds: Sounds::default(), spectrum: Spectrum::default() })
+        let text = files.read(&project.file).unwrap_or_default();
+        let media = [&b"mediaStatus"[..], b"mediaProp", b"mediaThumb", b"mediaPrev", b"mediaPlay", b"mediaTime"].iter().any(|w| text.windows(w.len()).any(|t| t == *w));
+        Ok(Self { world, renderer, scripts, files, sounds: Sounds::default(), spectrum: Spectrum::default(), media })
     }
 
     /// Moves everything on by `dt` seconds. `spectrum` is only needed while `hears` says so.
@@ -88,6 +91,16 @@ impl Scene {
     /// Whether anything in the last frame reacted to sound.
     pub fn hears(&self) -> bool {
         self.world.borrow().listens || self.renderer.hears()
+    }
+
+    /// Whether the scene shows or follows the music that is playing.
+    pub fn wants_media(&self) -> bool {
+        self.media
+    }
+
+    /// Whether the scene has sounds of its own.
+    pub fn has_sounds(&self) -> bool {
+        self.world.borrow().objects.iter().any(|o| o.kind == crate::world::Kind::Sound)
     }
 
     /// Keeps the wallpaper's own sounds going. Call this once per frame, also while muted.

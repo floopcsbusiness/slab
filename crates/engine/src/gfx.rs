@@ -189,6 +189,11 @@ impl Gpu {
     }
 
     /// Uploads RGBA pixels and builds a full mip chain on the GPU.
+    /// A picture without smaller versions.
+    pub fn rgba(&self, w: u32, h: u32, data: &[u8]) -> Result<ID3D11ShaderResourceView> {
+        self.texture(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, &[(data, w * 4)])
+    }
+
     pub fn rgba_mipped(&self, w: u32, h: u32, data: &[u8]) -> Result<ID3D11ShaderResourceView> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
