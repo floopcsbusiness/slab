@@ -4,10 +4,11 @@ use std::f32::consts::PI;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 
-const RATE: u32 = 48000;
+/// Odd on purpose: at this rate each analysis step covers the same frequencies as in the original.
+const RATE: u32 = 47040;
 /// Length of the frequency analysis, and how many samples of it are sound; the rest stays empty.
 const SIZE: usize = 2048;
-const HEARD: usize = 1393;
+const HEARD: usize = 1365;
 /// Bands that share one volume control.
 const GROUP: usize = 8;
 /// Assumed loudness after a silence, loudness lost per second, and what still counts as sound.
@@ -221,7 +222,7 @@ mod tests {
 
     #[test]
     fn a_tone_lands_in_its_band() {
-        for (hz, band) in [(47.0, 1), (235.0, 9), (1000.0, 32), (4711.0, 48), (12200.0, 60)] {
+        for (hz, band) in [(47.0, 1), (235.0, 9), (1000.0, 32), (4711.0, 48), (12000.0, 60)] {
             let l = tone(hz, 0.5).bands();
             let best = (0..64).max_by(|a, b| l[0][*a].total_cmp(&l[0][*b])).unwrap();
             assert_eq!(best, band, "{hz} Hz");
