@@ -1,5 +1,7 @@
 //! The wallpapers on this computer and their preview pictures. Everything is read in the background.
-use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use super::web;
+use super::kit::{EASE, appear};
+use egui::{Color32, ColorImage, Context, Id, Painter, Rect, TextureHandle, TextureOptions, pos2, vec2};
 use formats::project::{self, Project};
 use formats::steam;
 use std::collections::{HashMap, HashSet};
@@ -44,6 +46,8 @@ pub struct Library {
     pub ready: bool,
     /// Counts up with every change.
     pub version: u64,
+    /// Not shown any more, although Steam has not deleted their folders yet.
+    gone: HashSet<String>,
     found: Receiver<Found>,
     /// Steam's folder and further folders to look in.
     places: Arc<Mutex<(Option<PathBuf>, Vec<PathBuf>)>>,
@@ -61,7 +65,7 @@ impl Library {
         let again = Event(unsafe { CreateEventW(None, false, false, None) }.unwrap_or_default());
         let (p, ctx) = (places.clone(), ctx.clone());
         std::thread::spawn(move || work(&p, again, &tell, &ctx));
-        Self { all: Vec::new(), bad: Vec::new(), sizes: HashMap::new(), ready: false, version: 0, found, places, again }
+        Self { all: Vec::new(), bad: Vec::new(), sizes: HashMap::new(), ready: false, version: 0, gone: HashSet::new(), found, places, again }
     }
 
     /// Looks again, perhaps in other places.
@@ -76,7 +80,10 @@ impl Library {
         while let Ok(f) = self.found.try_recv() {
             self.version += 1;
             match f {
-                Found::All(all, bad) => (self.all, self.bad, self.ready) = (all.into_iter().map(Rc::new).collect(), bad, true),
+                Found::All(all, bad) => {
+                    self.gone.retain(|k| all.iter().any(|e| e.key == *k));
+                    (self.all, self.bad, self.ready) = (all.into_iter().filter(|e| !self.gone.contains(&e.key)).map(Rc::new).collect(), bad, true);
+                }
                 Found::Sizes(s) => self.sizes = s,
             }
         }
@@ -84,6 +91,21 @@ impl Library {
 
     pub fn get(&self, key: &str) -> Option<&Rc<Entry>> {
         self.all.iter().find(|e| e.key == key)
+    }
+
+    /// What was subscribed to under this number.
+    pub fn from_workshop(&self, id: u64) -> Option<&Rc<Entry>> {
+        self.all.iter().find(|e| e.origin == Origin::Workshop && e.p.id.parse() == Ok(id))
+    }
+
+    pub fn hide(&mut self, key: &str) {
+        self.gone.insert(key.to_owned());
+        self.all.retain(|e| e.key != key);
+        self.version += 1;
+    }
+
+    pub fn show_again(&mut self) {
+        self.gone.clear();
     }
 }
 
@@ -143,8 +165,15 @@ pub enum Job {
     Still(PathBuf),
     /// Every picture of an animation.
     Film(PathBuf),
-    /// A picture on the internet.
+    /// A picture on the internet, and every picture of an animation there.
     Web(String),
+    WebFilm(String),
+}
+
+impl Job {
+    fn is_film(&self) -> bool {
+        matches!(self, Self::Film(_) | Self::WebFilm(_))
+    }
 }
 
 type Frames = Vec<(ColorImage, u32)>;
@@ -167,7 +196,7 @@ impl Pictures {
     pub fn new(ctx: &Context) -> Self {
         let (tell, done) = channel();
         let queue: Queue = Default::default();
-        for _ in 0..3 {
+        for _ in 0..6 {
             let (q, tell, ctx) = (queue.clone(), tell.clone(), ctx.clone());
             std::thread::spawn(move || {
                 loop {
@@ -200,8 +229,8 @@ impl Pictures {
             self.asked.remove(&job);
             let up = |(i, ms): (ColorImage, u32)| (ctx.load_texture("picture", i, TextureOptions::LINEAR), ms as f32 / 1000.0);
             let made = frames.unwrap_or_default().into_iter().map(up).collect();
-            if matches!(job, Job::Film(_)) {
-                self.have.retain(|j, _| !matches!(j, Job::Film(_)));
+            if job.is_film() {
+                self.have.retain(|j, _| !j.is_film());
             }
             self.have.insert(job, (made, self.now));
         }
@@ -235,24 +264,54 @@ impl Pictures {
     }
 }
 
+impl Pictures {
+    /// Draws a picture so that it fills `rect`, or an animation of it once that is there.
+    pub fn show(&mut self, ctx: &Context, paint: &Painter, id: Id, rect: Rect, still: Job, film: Option<Job>) {
+        let tex = match film.and_then(|f| self.get(f)).filter(|f| f.len() > 1) {
+            Some(f) => {
+                ctx.request_repaint_after(Duration::from_millis(30));
+                let now = ctx.time();
+                let start = ctx.data_mut(|d| *d.get_temp_mut_or(id.with("film"), now));
+                Some(f[frame(f, now - start)].0.clone())
+            }
+            None => self.get(still).and_then(|f| f.first()).map(|f| f.0.clone()),
+        };
+        let Some(tex) = tex else { return };
+        filled(paint, rect, &tex, appear(ctx, id.with("picture"), 0.0, 0.25, EASE));
+    }
+}
+
+/// Draws a texture so that it fills `rect` without being stretched.
+fn filled(p: &Painter, rect: Rect, tex: &TextureHandle, opacity: f32) {
+    let s = tex.resolution_vec2();
+    let k = (rect.width() / s.x).max(rect.height() / s.y);
+    let part = vec2(rect.width() / k / s.x, rect.height() / k / s.y);
+    p.image(tex.id(), rect, Rect::from_center_size(pos2(0.5, 0.5), part), Color32::WHITE.gamma_multiply(opacity));
+}
+
 fn load(job: &Job) -> Option<Frames> {
     let image = |(w, h, px): (u32, u32, Vec<u8>)| ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
     let still = |b: &[u8]| {
         let (w, h, px) = engine::gfx::decode_image(b).ok()?;
         Some(vec![(image(engine::gfx::shrink(w, h, px, LARGEST)), 0)])
     };
+    let film = |b: &[u8]| {
+        let (w, h, frames) = engine::gfx::decode_gif(b, LARGEST, 120).ok()?;
+        Some(frames.into_iter().map(|(px, ms)| (image((w, h, px)), ms)).collect())
+    };
     match job {
         Job::Still(p) => still(&std::fs::read(p).ok()?),
-        Job::Film(p) => {
-            let (w, h, frames) = engine::gfx::decode_gif(&std::fs::read(p).ok()?, LARGEST, 120).ok()?;
-            Some(frames.into_iter().map(|(px, ms)| (image((w, h, px)), ms)).collect())
+        Job::Film(p) => film(&std::fs::read(p).ok()?),
+        Job::Web(url) => still(&web::get(url, 8 << 20, web::first_picture).ok()?),
+        Job::WebFilm(url) => {
+            let b = web::get(url, 16 << 20, |_| None).ok()?;
+            if b.starts_with(b"GIF8") { film(&b) } else { still(&b) }
         }
-        Job::Web(url) => still(&super::web::get(url, 8 << 20).ok()?),
     }
 }
 
 /// Which frame of an animation is on after `t` seconds.
-pub fn frame(all: &[(TextureHandle, f32)], t: f64) -> usize {
+fn frame(all: &[(TextureHandle, f32)], t: f64) -> usize {
     let whole: f32 = all.iter().map(|f| f.1).sum();
     if all.len() < 2 || whole <= 0.0 {
         return 0;

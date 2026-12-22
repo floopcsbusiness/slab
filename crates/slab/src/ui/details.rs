@@ -1,7 +1,6 @@
 //! What is known about one wallpaper, and everything that can be changed about it.
-use super::installed::filled;
 use super::kit::*;
-use super::library::{Entry, Job, Origin, frame};
+use super::library::{Entry, Origin};
 use super::*;
 use formats::json::{self, Map, Value};
 use formats::project::{Kind, condition};
@@ -184,22 +183,11 @@ impl App {
                 ui.set_width(372.0 - 22.0 - 10.0 - 16.0);
                 rising(ui, Id::unique(("details", &e.key)), 0.0, |ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 9.0);
-                    let wide = ui.available_width();
-                    let (rect, r) = ui.allocate_exact_size(vec2(wide, wide * 0.75), Sense::hover());
-                    ui.painter().rect_filled(rect.translate(Vec2::splat(5.0)), 0.0, p.accent);
-                    ui.painter().rect_filled(rect, 0.0, p.surface);
+                    let id = Id::unique(("poster", &e.key));
                     let moves = e.p.preview.as_ref().is_some_and(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")));
-                    self.picture(ui.ctx(), ui.painter(), r.id.with(&e.key), rect, e, moves);
-                    ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, p.ink), StrokeKind::Inside);
-                    let close = Rect::from_min_size(rect.right_top() + vec2(-38.0, 8.0), Vec2::splat(28.0));
-                    if ui.place(close, Push::icon(CLOSE).small()).on_hover_text("Close").clicked() {
+                    if poster(ui, &e.p.title, |ctx, paint, rect| self.picture(ctx, paint, id, rect, e, moves)) {
                         self.pick = None;
                     }
-                    ui.add_space(6.0);
-                    let g = caps(ui.painter(), &e.p.title, medium(16.0), p.ink, wide, 4);
-                    let (at, t) = ui.allocate_exact_size(g.size(), Sense::hover());
-                    t.widget_info(|| WidgetInfo::labeled(Role::Label, true, &e.p.title));
-                    ui.painter().galley(at.min, g, p.ink);
                     let size = self.library.sizes.get(&e.key).map_or("...".into(), |s| bytes(*s));
                     let kind = if e.p.preset { "PRESET" } else { e.p.kind.label() };
                     text(ui, &format!("{kind}  /  {size}  /  {}", date(e.updated)), 11.5, p.soft);
@@ -243,8 +231,13 @@ impl App {
             if Push::icon(FOLDER).named(ui, "Open its files").clicked() {
                 open_outside(&e.p.dir.to_string_lossy());
             }
-            if e.origin == Origin::Workshop && Push::icon(LINK).named(ui, "Workshop page").clicked() {
-                workshop_page(&e.p.id);
+            if e.origin == Origin::Workshop {
+                if Push::icon(LINK).named(ui, "Workshop page").clicked() {
+                    workshop_page(&e.p.id);
+                }
+                if Push::icon(TRASH).named(ui, "Unsubscribe").clicked() {
+                    self.ask_unsubscribe(e.p.id.parse().unwrap_or(0), &e.p.title);
+                }
             }
             if e.origin == Origin::Own && Push::icon(TRASH).named(ui, "Delete").clicked() {
                 self.question = Some(Question {
@@ -496,7 +489,7 @@ fn text_of(v: &Value) -> String {
 }
 
 /// Descriptions use the forum codes of Steam, such as `[b]` and `[url=...]`.
-fn flat_bb(s: &str) -> String {
+pub fn flat_bb(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
@@ -548,14 +541,24 @@ pub fn link(ui: &mut Ui, words: &str, url: &str) {
     r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(url);
 }
 
-/// Shows a preview that has no wallpaper behind it on this computer.
-pub fn web_picture(app: &mut App, ui: &Ui, id: Id, rect: Rect, url: &str) {
-    if let Some(f) = app.pictures.get(Job::Web(url.to_owned())) {
-        let t = appear(ui.ctx(), id.with("picture"), 0.0, 0.25, EASE);
-        if !f.is_empty() {
-            filled(ui.painter(), rect, &f[frame(f, 0.0)].0.clone(), t);
-        }
-    }
+/// The picture and the name at the top of a panel. Returns whether the panel was closed.
+pub fn poster(ui: &mut Ui, title: &str, picture: impl FnOnce(&Context, &Painter, Rect)) -> bool {
+    let p = pal();
+    let wide = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(wide, wide * 0.75), Sense::hover());
+    ui.painter().rect_filled(rect.translate(Vec2::splat(5.0)), 0.0, p.accent);
+    ui.painter().rect_filled(rect, 0.0, p.surface);
+    picture(ui.ctx(), ui.painter(), rect);
+    ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, p.ink), StrokeKind::Inside);
+    let spot = Rect::from_min_size(rect.right_top() + vec2(-38.0, 8.0), Vec2::splat(28.0));
+    let close = ui.place(spot, Push::icon(CLOSE).small());
+    close.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close"));
+    ui.add_space(6.0);
+    let g = caps(ui.painter(), title, medium(16.0), p.ink, wide, 4);
+    let (at, t) = ui.allocate_exact_size(g.size(), Sense::hover());
+    t.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
+    ui.painter().galley(at.min, g, p.ink);
+    close.on_hover_text("Close").clicked()
 }
 
 #[cfg(test)]

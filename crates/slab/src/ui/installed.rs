@@ -1,6 +1,6 @@
 //! The page with all wallpapers.
 use super::kit::*;
-use super::library::{Entry, Job, Origin, frame};
+use super::library::{Entry, Job, Origin};
 use super::*;
 use crate::settings::Browser;
 use formats::project::Kind;
@@ -47,19 +47,11 @@ impl App {
         let r = left.response.rect;
         ui.painter().vline(r.max.x - 1.0, r.y_range(), Stroke::new(2.0, p.ink));
         let open = self.pick.as_ref().and_then(|k| self.library.get(k)).cloned();
-        let wide = follow(ui.ctx(), Id::unique("details wide"), open.is_some() as u8 as f32, 0.3, RISE) * 372.0;
-        if wide > 1.0 {
-            let right = Panel::right("details").exact_size(wide).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.paper)).show(ui, |ui| {
-                let all = Rect::from_min_size(ui.max_rect().min, vec2(372.0, ui.max_rect().height()));
-                ui.shrink_clip_rect(ui.max_rect());
-                let mut inner = ui.new_child(UiBuilder::new().max_rect(all.shrink2(vec2(0.0, 0.0))));
-                if let Some(e) = open {
-                    self.details_panel(&mut inner, &e);
-                }
-            });
-            let r = right.response.rect;
-            ui.painter().vline(r.min.x + 1.0, r.y_range(), Stroke::new(2.0, p.ink));
-        }
+        drawer(ui, "details", open.is_some(), |ui| {
+            if let Some(e) = open {
+                self.details_panel(ui, &e);
+            }
+        });
         CentralPanel::no_frame().show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 20, right: 10, top: 18, bottom: 0 }).show(ui, |ui| {
                 rising(ui, Id::unique("installed"), 0.0, |ui| {
@@ -149,29 +141,9 @@ impl App {
         if found.is_empty() {
             return self.nothing(ui);
         }
-        let gap = 18.0;
-        // Room for the bar, and for cards that rise under the pointer.
-        let wide = ui.available_width() - 24.0;
-        let n = ((wide + gap) / (self.set.browser.size + gap)).floor().max(1.0);
-        let cell = (wide - gap * (n - 1.0)) / n;
-        let high = cell + 36.0;
-        let rows = (found.len() as f32 / n).ceil();
         let on = self.shown().map(|s| s.folder.clone());
-        ScrollArea::vertical().auto_shrink(false).id_salt("grid").show_viewport(ui, |ui, view| {
-            ui.set_height(rows * (high + gap) + 20.0);
-            let top = ui.max_rect().min + vec2(6.0, 8.0);
-            let first = ((view.min.y / (high + gap)).floor().max(0.0) * n) as usize;
-            let last = (((view.max.y / (high + gap)).ceil() + 1.0) * n) as usize;
-            for (i, e) in found.iter().enumerate().take(last).skip(first) {
-                let id = Id::unique(("card", &e.key));
-                let (col, row) = (i as f32 % n, (i as f32 / n).floor());
-                // Cards walk to their new place when the list changes.
-                let x = follow(ui.ctx(), id.with("x"), col * (cell + gap), 0.35, LIFT);
-                let y = follow(ui.ctx(), id.with("y"), row * (high + gap), 0.35, LIFT);
-                let late = ((i - first) as f32 * 0.02).min(0.4);
-                let rect = Rect::from_min_size(top + vec2(x, y), vec2(cell, high));
-                self.card(ui, id, rect, e, late, on.as_deref() == Some(&e.key));
-            }
+        cards(ui, "grid", self.set.browser.size, found.len(), |i| Id::unique(("card", &found[i].key)), |ui, i, id, rect, late| {
+            self.card(ui, id, rect, &found[i], late, on.as_deref() == Some(&found[i].key));
         });
     }
 
@@ -203,38 +175,17 @@ impl App {
 
     fn card(&mut self, ui: &mut Ui, id: Id, rect: Rect, e: &Rc<Entry>, late: f32, on: bool) {
         let p = pal();
-        let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &e.p.title));
-        if r.gained_focus() {
-            r.scroll_to_me(None);
-        }
-        let t = appear(ui.ctx(), id.with("in"), late, 0.45, RISE);
         let picked = self.pick.as_deref() == Some(&e.key);
-        let mut part = ui.new_child(UiBuilder::new().max_rect(rect));
-        part.multiply_opacity(t);
-        let rect = rect.translate(vec2(0.0, 16.0 * (1.0 - t)));
-        let (mut face, up) = lift(&part, rect, &r, 4.0);
-        let held = follow(ui.ctx(), id.with("picked"), picked as u8 as f32, 0.25, LIFT);
-        if held > 0.0 && up < 1.0 {
-            // Stays up as long as it is chosen.
-            part.painter().rect_filled(rect, 0.0, mix(p.ink, p.accent, up));
-            face = face.translate(Vec2::splat(-4.0 * held * (1.0 - up)));
-        }
-        let paint = part.painter();
-        paint.rect_filled(face, 0.0, p.surface);
-        let image = Rect::from_min_max(face.min, pos2(face.max.x, face.max.y - 36.0 * face.height() / rect.height()));
-        let moves = r.hovered() && e.p.preview.as_ref().is_some_and(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")));
-        self.picture(ui.ctx(), paint, id, image, e, moves);
-        let line = mix(p.ink, p.accent, up.max(on as u8 as f32));
-        paint.hline(face.x_range(), image.max.y, Stroke::new(2.0, line));
-        paint.rect_stroke(face, 0.0, Stroke::new(2.0, line), StrokeKind::Inside);
-        let g = caps(paint, &e.p.title, medium(11.5), p.ink, face.width() - 20.0, 1);
-        paint.galley(pos2(face.min.x + 10.0, (image.max.y + face.max.y - g.size().y) / 2.0), g, p.ink);
+        let t = Tile { id, rect, title: &e.p.title, late, on, picked };
+        let (r, paint, image) = t.show(ui, |ctx, paint, image, over| {
+            let moves = over && e.p.preview.as_ref().is_some_and(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")));
+            self.picture(ctx, paint, id, image, e, moves);
+        });
         if on {
-            tag(paint, image.left_top() + vec2(8.0, 8.0), "On", p.accent, Color32::WHITE);
+            tag(&paint, image.left_top() + vec2(8.0, 8.0), "On", p.accent, Color32::WHITE);
         }
         let kind = if e.p.preset { "PRESET" } else { e.p.kind.label() };
-        tag(paint, pos2(image.min.x + 8.0, image.max.y - 27.0), kind, p.ink, p.paper);
+        tag(&paint, pos2(image.min.x + 8.0, image.max.y - 27.0), kind, p.ink, p.paper);
         // The star shows itself when the pointer comes, or when it is set.
         let favorite = self.set.favorites.contains(&e.key);
         let near = ui.rect_contains_pointer(rect);
@@ -249,12 +200,11 @@ impl App {
             }
             let jump = follow(ui.ctx(), id.with("star jump"), 0.0, 0.5, SPRING);
             let mut top = ui.new_child(UiBuilder::new().max_rect(rect));
-            top.multiply_opacity(star * t);
+            top.multiply_opacity(star * paint.opacity());
             top.painter().rect_filled(spot.expand(jump * 5.0), 0.0, p.paper);
             top.painter().rect_stroke(spot.expand(jump * 5.0), 0.0, Stroke::new(2.0, if s.hovered() { p.accent } else { p.ink }), StrokeKind::Inside);
             icon(top.painter(), spot.center(), 13.0 + jump * 9.0, if favorite { STAR } else { STAR_OFF }, if favorite { p.accent } else { p.ink });
         }
-        ring(ui, rect.shrink(3.0), &r);
         if r.clicked() {
             self.pick = Some(e.key.clone());
             if e.p.kind == Kind::Application {
@@ -276,19 +226,7 @@ impl App {
             icon(paint, rect.center(), rect.width() * 0.35, if e.p.kind == Kind::Video { PLAY } else { SCREEN }, p.soft);
             return;
         };
-        let film = moves.then(|| self.pictures.get(Job::Film(file.clone()))).flatten().filter(|f| !f.is_empty());
-        let shown = match film {
-            Some(f) => {
-                ctx.request_repaint_after(Duration::from_millis(30));
-                let now = ctx.time();
-                let start = ctx.data_mut(|d| *d.get_temp_mut_or(id.with("film"), now));
-                Some(f[frame(f, now - start)].0.clone())
-            }
-            None => self.pictures.get(Job::Still(file.clone())).and_then(|f| f.first()).map(|f| f.0.clone()),
-        };
-        let Some(tex) = shown else { return };
-        let t = appear(ctx, id.with("picture"), 0.0, 0.25, EASE);
-        filled(paint, rect, &tex, t);
+        self.pictures.show(ctx, paint, id, rect, Job::Still(file.clone()), moves.then(|| Job::Film(file.clone())));
     }
 
     pub fn favorite(&mut self, key: &str) {
@@ -339,8 +277,13 @@ impl App {
         if line(ui, "Open its files") {
             open_outside(&e.p.dir.to_string_lossy());
         }
-        if e.origin == Origin::Workshop && line(ui, "Workshop page") {
-            workshop_page(&e.p.id);
+        if e.origin == Origin::Workshop {
+            if line(ui, "Workshop page") {
+                workshop_page(&e.p.id);
+            }
+            if line(ui, "Unsubscribe") {
+                self.ask_unsubscribe(e.p.id.parse().unwrap_or(0), &e.p.title);
+            }
         }
     }
 
@@ -526,19 +469,99 @@ impl App {
     }
 }
 
+/// A panel on the right that slides in while something is chosen.
+pub fn drawer(ui: &mut Ui, salt: &'static str, open: bool, add: impl FnOnce(&mut Ui)) {
+    let wide = follow(ui.ctx(), Id::unique((salt, "wide")), open as u8 as f32, 0.3, RISE) * 372.0;
+    if wide <= 1.0 {
+        return;
+    }
+    let p = pal();
+    let r = Panel::right(salt).exact_size(wide).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.paper)).show(ui, |ui| {
+        let all = Rect::from_min_size(ui.max_rect().min, vec2(372.0, ui.max_rect().height()));
+        ui.shrink_clip_rect(ui.max_rect());
+        add(&mut ui.new_child(UiBuilder::new().max_rect(all)));
+    });
+    let r = r.response.rect;
+    ui.painter().vline(r.min.x + 1.0, r.y_range(), Stroke::new(2.0, p.ink));
+}
+
+/// A card with a picture and a name.
+pub struct Tile<'a> {
+    pub id: Id,
+    pub rect: Rect,
+    pub title: &'a str,
+    /// Seconds to wait before it comes in.
+    pub late: f32,
+    /// In use, so drawn in the accent colour.
+    pub on: bool,
+    /// Chosen, so it stays up.
+    pub picked: bool,
+}
+
+impl Tile<'_> {
+    /// `picture` gets where to draw, and whether the pointer is there. Returns the painter and the place for things on top of the picture.
+    pub fn show(self, ui: &mut Ui, picture: impl FnOnce(&Context, &Painter, Rect, bool)) -> (Response, Painter, Rect) {
+        let (p, id) = (pal(), self.id);
+        let r = ui.interact(self.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        r.widget_info(|| WidgetInfo::selected(Role::Button, true, self.on, self.title));
+        if r.gained_focus() {
+            r.scroll_to_me(None);
+        }
+        let t = appear(ui.ctx(), id.with("in"), self.late, 0.45, RISE);
+        let mut part = ui.new_child(UiBuilder::new().max_rect(self.rect));
+        part.multiply_opacity(t);
+        let rect = self.rect.translate(vec2(0.0, 16.0 * (1.0 - t)));
+        let (mut face, up) = lift(&part, rect, &r, 4.0);
+        let held = follow(ui.ctx(), id.with("picked"), self.picked as u8 as f32, 0.25, LIFT);
+        let paint = part.painter().clone();
+        if held > 0.0 && up < 1.0 {
+            paint.rect_filled(rect, 0.0, mix(p.ink, p.accent, up));
+            face = face.translate(Vec2::splat(-4.0 * held * (1.0 - up)));
+        }
+        paint.rect_filled(face, 0.0, p.surface);
+        let image = Rect::from_min_max(face.min, pos2(face.max.x, face.max.y - 36.0 * face.height() / rect.height()));
+        picture(ui.ctx(), &paint, image, r.hovered());
+        let line = mix(p.ink, p.accent, up.max(self.on as u8 as f32));
+        paint.hline(face.x_range(), image.max.y, Stroke::new(2.0, line));
+        paint.rect_stroke(face, 0.0, Stroke::new(2.0, line), StrokeKind::Inside);
+        let g = caps(&paint, self.title, medium(11.5), p.ink, face.width() - 20.0, 1);
+        paint.galley(pos2(face.min.x + 10.0, (image.max.y + face.max.y - g.size().y) / 2.0), g, p.ink);
+        ring(ui, rect.shrink(3.0), &r);
+        (r, paint, image)
+    }
+}
+
+/// Puts cards in rows and draws the ones in view. They walk to their new place when the list changes. Returns whether the end is near.
+pub fn cards(ui: &mut Ui, salt: &str, size: f32, count: usize, id: impl Fn(usize) -> Id, mut one: impl FnMut(&mut Ui, usize, Id, Rect, f32)) -> bool {
+    let gap = 18.0;
+    // Room for the bar, and for cards that rise under the pointer.
+    let wide = ui.available_width() - 24.0;
+    let n = ((wide + gap) / (size + gap)).floor().max(1.0);
+    let cell = (wide - gap * (n - 1.0)) / n;
+    let high = cell + 36.0;
+    let rows = (count as f32 / n).ceil();
+    let r = ScrollArea::vertical().auto_shrink(false).id_salt(salt).show_viewport(ui, |ui, view| {
+        ui.set_height(rows * (high + gap) + 20.0);
+        let top = ui.max_rect().min + vec2(6.0, 8.0);
+        let first = ((view.min.y / (high + gap)).floor().max(0.0) * n) as usize;
+        let last = (((view.max.y / (high + gap)).ceil() + 1.0) * n) as usize;
+        for i in first..last.min(count) {
+            let id = id(i);
+            let (col, row) = (i as f32 % n, (i as f32 / n).floor());
+            let x = follow(ui.ctx(), id.with("x"), col * (cell + gap), 0.35, LIFT);
+            let y = follow(ui.ctx(), id.with("y"), row * (high + gap), 0.35, LIFT);
+            one(ui, i, id, Rect::from_min_size(top + vec2(x, y), vec2(cell, high)), ((i - first) as f32 * 0.02).min(0.4));
+        }
+        view.max.y > ui.max_rect().height() - 2.0 * view.height()
+    });
+    r.inner
+}
+
 /// A filled word on a picture.
 pub fn tag(p: &Painter, at: Pos2, s: &str, back: Color32, word: Color32) {
     let g = caps(p, s, medium(10.0), word, 200.0, 1);
     p.rect_filled(Rect::from_min_size(at, g.size() + vec2(10.0, 5.0)), 0.0, back);
     p.galley(at + vec2(5.0, 2.5), g, word);
-}
-
-/// Draws a texture so that it fills `rect` without being stretched.
-pub fn filled(p: &Painter, rect: Rect, tex: &TextureHandle, opacity: f32) {
-    let s = tex.resolution_vec2();
-    let k = (rect.width() / s.x).max(rect.height() / s.y);
-    let part = vec2(rect.width() / k / s.x, rect.height() / k / s.y);
-    p.image(tex.id(), rect, Rect::from_center_size(pos2(0.5, 0.5), part), Color32::WHITE.gamma_multiply(opacity));
 }
 
 /// Blocks that jump one after the other while something loads.

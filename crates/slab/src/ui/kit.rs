@@ -372,6 +372,30 @@ impl Widget for Push<'_> {
     }
 }
 
+/// How far something is. Without a share a block runs through it.
+pub fn bar(ui: &mut Ui, share: Option<f32>, words: &str) {
+    let p = pal();
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    r.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, words));
+    let inner = rect.shrink(2.0);
+    let full = match share {
+        Some(s) => Rect::from_min_size(inner.min, vec2(inner.width() * follow(ui.ctx(), r.id.with("share"), s.clamp(0.0, 1.0), 0.3, EASE), inner.height())),
+        None => {
+            ui.ctx().request_repaint();
+            let t = (ui.ctx().time() as f32 / 1.4).fract() * 2.0;
+            let x = SLIDE.at(if t > 1.0 { 2.0 - t } else { t }) * (inner.width() - 40.0);
+            Rect::from_min_size(inner.min + vec2(x, 0.0), vec2(40.0, inner.height()))
+        }
+    };
+    ui.painter().rect_filled(rect, 0.0, p.surface);
+    ui.painter().rect_filled(full, 0.0, p.accent);
+    ui.painter().rect_stroke(rect, 0.0, Stroke::new(2.0, p.ink), StrokeKind::Inside);
+    let g = caps(ui.painter(), words, medium(12.0), Color32::PLACEHOLDER, rect.width() - 20.0, 1);
+    let at = rect.center() - g.size() / 2.0;
+    ui.painter().galley(at, g.clone(), p.ink);
+    ui.painter().with_clip_rect(full.intersect(ui.clip_rect())).galley(at, g, Color32::WHITE);
+}
+
 /// A small label that can be switched on.
 pub fn chip(ui: &mut Ui, s: &str, on: bool) -> Response {
     let g = caps(ui.painter(), s, font(11.0), Color32::PLACEHOLDER, 200.0, 1);

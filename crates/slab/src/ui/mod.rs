@@ -9,7 +9,9 @@ mod library;
 mod options;
 mod paint;
 mod playlists;
+mod steam;
 mod web;
+mod workshop;
 
 use crate::control::{Ask, Link, UI_CLASS};
 use crate::settings::{self, Action, Do, Layout, Settings};
@@ -19,7 +21,7 @@ use egui_winit::accesskit_winit;
 use engine::gfx::{Gpu, Target};
 use formats::Result;
 use kit::*;
-use library::{Library, Pictures};
+use library::{Job, Library, Pictures};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -48,7 +50,7 @@ pub enum Page {
     Settings,
 }
 
-const PAGES: [(Page, &str); 3] = [(Page::Installed, "Installed"), (Page::Playlists, "Playlists"), (Page::Settings, "Settings")];
+const PAGES: [(Page, &str); 4] = [(Page::Installed, "Installed"), (Page::Workshop, "Workshop"), (Page::Playlists, "Playlists"), (Page::Settings, "Settings")];
 
 /// Something that came from outside the window.
 enum Wake {
@@ -83,6 +85,7 @@ pub struct Question {
 #[derive(Clone)]
 pub enum Sure {
     Recycle(PathBuf),
+    Unsubscribe(u64),
     RemovePlaylist(String),
     RemoveProfile(String),
     Reset,
@@ -117,6 +120,7 @@ pub struct App {
     pub details: details::State,
     pub playlists: playlists::State,
     pub options: options::State,
+    pub workshop: workshop::State,
 }
 
 impl App {
@@ -146,6 +150,7 @@ impl App {
             details: Default::default(),
             playlists: Default::default(),
             options: Default::default(),
+            workshop: Default::default(),
         }
     }
 
@@ -218,6 +223,7 @@ impl App {
                 }
                 Err(e) => self.say(e, true),
             },
+            Sure::Unsubscribe(id) => self.unsubscribe(id),
             Sure::RemovePlaylist(n) => self.set.playlists.retain(|p| p.name != n),
             Sure::RemoveProfile(n) => self.set.profiles.retain(|p| p.name != n),
             Sure::Reset => {
@@ -246,9 +252,11 @@ impl App {
                 (self.set, self.told) = (s.clone(), s.clone());
             }
         }
+        self.hear_steam();
         self.header(ui);
         let page = self.page;
         CentralPanel::no_frame().show(ui, |ui| match page {
+            Page::Workshop => self.workshop_page(ui),
             Page::Playlists => self.playlists_page(ui),
             Page::Settings => self.options_page(ui),
             _ => self.installed_page(ui),
