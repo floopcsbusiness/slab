@@ -237,11 +237,16 @@ fn slot_of(name: &str) -> Option<usize> {
 
 fn format_id(f: Format) -> i32 {
     match f {
-        Format::Rg8 => 1,
-        Format::R8 => 2,
-        Format::Rg16F => 3,
-        Format::R16F => 4,
-        _ => 0,
+        // Shaders compare ranges of these, so they follow the numbering in texture files.
+        Format::Bc3 => 4,
+        Format::Bc2 => 6,
+        Format::Bc1 => 7,
+        Format::Rg8 => 8,
+        Format::R8 => 9,
+        Format::Rg16F => 10,
+        Format::R16F => 11,
+        Format::Bc7 => 12,
+        Format::Rgba8 | Format::Rgb10A2 | Format::Rgba16F => 0,
     }
 }
 
@@ -301,18 +306,18 @@ const DEFINES: &str = "\
 #define HLSL 1
 #define SHADERVERSION 50
 #define FORMAT_RGBA8888 0
-#define FORMAT_RG88 1
-#define FORMAT_R8 2
-#define FORMAT_RG1616F 3
-#define FORMAT_R16F 4
-#define FORMAT_RGB888 5
-#define FORMAT_RGB565 6
+#define FORMAT_RGB888 1
+#define FORMAT_RGB565 2
+#define FORMAT_ETC1_RGB8 3
+#define FORMAT_DXT5 4
+#define FORMAT_ETC2_RGBA8 5
+#define FORMAT_DXT3 6
 #define FORMAT_DXT1 7
-#define FORMAT_DXT3 8
-#define FORMAT_DXT5 9
-#define FORMAT_BC7 10
-#define FORMAT_ETC1_RGB8 11
-#define FORMAT_ETC2_RGBA8 12
+#define FORMAT_RG88 8
+#define FORMAT_R8 9
+#define FORMAT_RG1616F 10
+#define FORMAT_R16F 11
+#define FORMAT_BC7 12
 #define vec2 float2
 #define vec3 float3
 #define vec4 float4

@@ -20,6 +20,16 @@ impl Kind {
             Self::Application => "APP",
         }
     }
+
+    /// Guesses the type from the file a wallpaper starts with.
+    pub fn of_file(name: &str) -> Option<Self> {
+        match name.rsplit_once('.')?.1.to_lowercase().as_str() {
+            "json" | "pkg" => Some(Self::Scene),
+            "mp4" | "webm" | "mkv" | "mov" | "avi" | "wmv" | "m4v" => Some(Self::Video),
+            "html" | "htm" => Some(Self::Web),
+            _ => None,
+        }
+    }
 }
 
 /// A wallpaper folder, described by its `project.json`.
@@ -62,6 +72,8 @@ impl Project {
             Some("video") => Kind::Video,
             Some("web") => Kind::Web,
             Some("application") => Kind::Application,
+            // Projects saved by older editors may leave the type out.
+            None => Kind::of_file(base["file"].as_str().unwrap_or_default()).ok_or("not a wallpaper")?,
             other => return Err(format!("unknown wallpaper type {other:?}")),
         };
         let mut properties = base["general"]["properties"].as_object().cloned().unwrap_or_default();

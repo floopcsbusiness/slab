@@ -456,8 +456,7 @@ impl Gpu {
         }
         let first = pages.first().ok_or("texture has no images")?.clone();
         let [w, h] = first.1;
-        // Encoded images may be stored smaller than declared; keep the declared proportions.
-        let used = [t.image[0] as f32 / t.texture[0].max(1) as f32 * w, t.image[1] as f32 / t.texture[1].max(1) as f32 * h];
+        let used = used_size([w, h], t.image.map(|v| v as f32), t.texture.map(|v| v.max(1) as f32));
         let duration = t.frames.iter().map(|f| f.time).sum();
         Ok(Texture {
             size: [w, h, used[0], used[1]],
@@ -478,6 +477,17 @@ impl Gpu {
         let srv = self.texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, &[(&rgba, 4)])?;
         Ok(Texture { srv, size: [1.0; 4], sampling: Sampling::default(), format: Format::Rgba8, mips: 1, sheet: None, bytes: 4 })
     }
+}
+
+/// How much of the stored pixels is picture. Files declare a padded size, but many store the picture
+/// without its padding, and some store a smaller version of either.
+fn used_size(stored: [f32; 2], image: [f32; 2], padded: [f32; 2]) -> [f32; 2] {
+    let aspect = |s: [f32; 2]| s[0] / s[1].max(1.0);
+    let like = |s: [f32; 2]| (aspect(stored) - aspect(s)).abs();
+    if stored != padded && like(image) <= like(padded) {
+        return stored;
+    }
+    [image[0] / padded[0] * stored[0], image[1] / padded[1] * stored[1]]
 }
 
 pub fn dxgi_format(f: Format) -> DXGI_FORMAT {
@@ -514,5 +524,18 @@ pub fn decode_image(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
         let mut px = vec![0u8; w as usize * h as usize * 4];
         dx!("decode image", conv.CopyPixels(std::ptr::null(), w * 4, &mut px))?;
         Ok((w, h, px))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::used_size;
+
+    #[test]
+    fn padding() {
+        assert_eq!(used_size([4096.0, 2048.0], [2560.0, 1440.0], [4096.0, 2048.0]), [2560.0, 1440.0]);
+        assert_eq!(used_size([2560.0, 1440.0], [2560.0, 1440.0], [4096.0, 2048.0]), [2560.0, 1440.0]);
+        assert_eq!(used_size([1024.0, 1024.0], [512.0, 512.0], [1024.0, 1024.0]), [512.0, 512.0]);
+        assert_eq!(used_size([2048.0, 1024.0], [2560.0, 1440.0], [4096.0, 2048.0]), [1280.0, 720.0]);
     }
 }
