@@ -1,6 +1,7 @@
 //! Letters DM Mono does not have come from the fonts of Windows. They are only looked at, not copied into memory.
 use egui::epaint::text::{FallbackRequest, FontInsert, FontPriority, InsertFontFamily};
-use egui::{FontData, FontFamily};
+use super::look::Look;
+use egui::{Context, FontData, FontDefinitions, FontFamily};
 use skrifa::MetadataProvider;
 use std::sync::Arc;
 use windows::Win32::Foundation::CloseHandle;
@@ -30,6 +31,27 @@ fn map(path: &str) -> Option<Mapped> {
         let _ = CloseHandle(m);
         (!at.Value.is_null()).then(|| Mapped(std::slice::from_raw_parts(at.Value.cast(), size as usize)))
     }
+}
+
+/// The typeface of a style. Those of Windows are used where they are, DM Mono otherwise.
+pub fn set(ctx: &Context, look: Look) {
+    let own: [&'static [u8]; 2] = [include_bytes!("../../assets/fonts/DMMono-Regular.ttf"), include_bytes!("../../assets/fonts/DMMono-Medium.ttf")];
+    let from_windows = match look {
+        Look::Slab => None,
+        Look::Minimal => Some(["segoeui.ttf", "seguisb.ttf"]),
+        Look::Terminal => Some(["consola.ttf", "consolab.ttf"]),
+    };
+    let folder = std::env::var("WINDIR").unwrap_or(r"C:\Windows".into());
+    let mut fonts = FontDefinitions::empty();
+    for (i, name) in ["regular", "medium"].into_iter().enumerate() {
+        let theirs = from_windows.and_then(|f| map(&format!(r"{folder}\Fonts\{}", f[i])));
+        let data = theirs.map_or_else(|| FontData::from_static(own[i]), |m| FontData::from_static(m.0));
+        fonts.font_data.insert(name.into(), Arc::new(data));
+    }
+    fonts.families.insert(FontFamily::Proportional, vec!["regular".into()]);
+    fonts.families.insert(FontFamily::Monospace, vec!["regular".into()]);
+    fonts.families.insert(FontFamily::Name("medium".into()), vec!["medium".into(), "regular".into()]);
+    ctx.set_fonts(fonts);
 }
 
 pub fn find(r: &FallbackRequest) -> Option<FontInsert> {

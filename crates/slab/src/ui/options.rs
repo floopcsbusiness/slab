@@ -324,8 +324,13 @@ impl App {
     }
 
     fn look_options(&mut self, ui: &mut Ui) {
-        let g = &mut self.set.general;
         if self.options.making.is_none() {
+            let style = &mut self.set.colors.style;
+            line(ui, "Style", |ui| segments(ui, "style", style, &[(String::new(), "Slab"), ("minimal".to_owned(), "Minimal"), ("terminal".to_owned(), "Terminal")], 11.5));
+        }
+        let terminal = self.look() == super::look::Look::Terminal;
+        let g = &mut self.set.general;
+        if self.options.making.is_none() && !terminal {
             line(ui, "Colors", |ui| segments(ui, "theme", &mut g.theme, &[("dark".to_owned(), "Dark"), ("light".to_owned(), "Light"), ("system".to_owned(), "Like Windows")], 11.5));
         }
         self.theme_options(ui);

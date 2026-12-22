@@ -1,5 +1,6 @@
 //! Themes: the ones that come along, and making your own.
 use super::kit::*;
+use super::look::Look;
 use super::*;
 use crate::settings::{Colors, Theme};
 
@@ -83,6 +84,17 @@ fn chosen(c: &Colors, dark: bool) -> (&str, Palette) {
     all(c).find(|(n, p)| n == name && is_dark(p.paper) == dark).unwrap_or((if dark { "Coal" } else { "Paper" }, standard(dark)))
 }
 
+/// The colours a style brings along, if it does.
+fn styled(look: Look, dark: bool) -> Option<Palette> {
+    let three = |paper, ink, accent| palette(hex(paper), hex(ink), hex(accent));
+    match look {
+        Look::Slab => None,
+        Look::Minimal if dark => Some(three(0x1C1C1E, 0xF5F5F7, 0x0A84FF)),
+        Look::Minimal => Some(three(0xF5F5F7, 0x1D1D1F, 0x0071E3)),
+        Look::Terminal => Some(three(0x050805, 0x63F28A, 0x63F28A)),
+    }
+}
+
 /// The same with the user's accent, if there is one.
 fn tinted(p: Palette, c: &Colors) -> Palette {
     parse(&c.accent).map_or(p, |a| palette(p.paper, p.ink, a))
@@ -131,8 +143,16 @@ impl App {
         self.options.making.as_ref().filter(|_| self.page == Page::Settings)
     }
 
+    pub fn look(&self) -> Look {
+        Look::named(&self.set.colors.style)
+    }
+
     pub fn colors(&self) -> Palette {
-        self.trying().map_or_else(|| tinted(chosen(&self.set.colors, self.dark()).1, &self.set.colors), |m| read(&m.theme))
+        if let Some(m) = self.trying() {
+            return read(&m.theme);
+        }
+        let c = &self.set.colors;
+        tinted(styled(self.look(), self.dark()).unwrap_or_else(|| chosen(c, self.dark()).1), c)
     }
 
     fn wear(&mut self, name: String, dark: bool) {
@@ -163,6 +183,9 @@ impl App {
         });
         if let Some(w) = weak(&now) {
             text(ui, w, 12.0, now.deep);
+        }
+        if self.look() != Look::Slab {
+            return;
         }
         let (mut wear, mut change) = (None, None);
         for (dark, words) in [(true, "Dark themes"), (false, "Light themes")] {
@@ -360,6 +383,14 @@ mod tests {
             }
         }
         assert!(weak(&palette(hex(0x202020), hex(0x202020), hex(0xFF0000))).is_some());
+    }
+
+    #[test]
+    fn styles_can_be_read() {
+        for (look, dark) in [(Look::Minimal, true), (Look::Minimal, false), (Look::Terminal, true)] {
+            let p = styled(look, dark).unwrap();
+            assert!(weak(&p).is_none() && contrast(p.on, p.accent) >= 4.0 && contrast(p.soft, p.surface) >= 4.5, "{look:?} {dark}");
+        }
     }
 
     #[test]

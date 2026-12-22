@@ -7,6 +7,7 @@ mod fonts;
 mod installed;
 mod kit;
 mod library;
+mod look;
 mod options;
 mod paint;
 mod playlists;
@@ -287,7 +288,7 @@ impl App {
 
     fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        dress(&ctx, self.colors(), self.set.general.motion && self.motion);
+        dress(&ctx, self.colors(), self.set.general.motion && self.motion, self.look());
         self.library.take();
         self.pictures.take(&ctx);
         while let Ok((what, p)) = self.files.1.try_recv() {
@@ -624,8 +625,6 @@ impl Main {
             }
             (c, over)
         };
-        let corners = DWMWCP_DONOTROUND;
-        let _ = unsafe { DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4) };
         let shaders = settings::cache().join("shaders");
         let _ = std::fs::create_dir_all(&shaders);
         let painter = paint::Painter::new(&gpu, &engine::shader::Cache { dir: Some(shaders) })?;
@@ -637,6 +636,8 @@ impl Main {
             app.pick = Some(s.folder.clone()).filter(|f| !f.is_empty());
         }
         app.system_dark = window.theme() != Some(winit::window::Theme::Light);
+        let corners = if app.look() == look::Look::Minimal { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+        let _ = unsafe { DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4) };
         Ok(Shell { window, gpu, chain, glass: over, back: None, painter, input, app, painted: None })
     }
 }
@@ -662,7 +663,9 @@ impl Shell {
         #[cfg(feature = "drive")]
         out.platform_output.accesskit_update.iter().for_each(drive::see);
         self.input.handle_platform_output_with_event_loop(&self.window, el, out.platform_output);
-        let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let mut drawn = out.shapes;
+        look::restyle(&mut drawn, kit::look(), &pal(), ctx.content_rect(), self.glass.is_none());
+        let shapes = ctx.tessellate(drawn, out.pixels_per_point);
         if self.back.is_none() {
             let t: ID3D11Texture2D = unsafe { self.chain.GetBuffer(0) }.map_err(|e| e.to_string())?;
             self.back = Some(self.gpu.wrap_target(t, false)?);
@@ -875,15 +878,7 @@ pub fn run(page: Page) -> Result<()> {
     let el = EventLoop::<Wake>::with_user_event().build().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Wait);
     let ctx = Context::default();
-    let mut fonts = FontDefinitions::empty();
-    let own: [(&str, &'static [u8]); 2] = [("regular", include_bytes!("../../assets/fonts/DMMono-Regular.ttf")), ("medium", include_bytes!("../../assets/fonts/DMMono-Medium.ttf"))];
-    for (name, data) in own {
-        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(data)));
-    }
-    fonts.families.insert(FontFamily::Proportional, vec!["regular".into()]);
-    fonts.families.insert(FontFamily::Monospace, vec!["regular".into()]);
-    fonts.families.insert(FontFamily::Name("medium".into()), vec!["medium".into(), "regular".into()]);
-    ctx.set_fonts(fonts);
+    fonts::set(&ctx, look::Look::Slab);
     ctx.add_font_provider(Arc::new(fonts::find));
     let proxy = el.create_proxy();
     let wake = proxy.clone();

@@ -1,4 +1,5 @@
 //! The look of the interface: colours, movement, icons and every control.
+use super::look::Look;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::*;
 use std::cell::Cell;
@@ -29,6 +30,11 @@ pub const LIGHT: Palette = Palette { paper: hex(0xF4F1EA), surface: hex(0xFBF9F4
 
 thread_local! {
     static NOW: Cell<(Palette, bool)> = const { Cell::new((DARK, true)) };
+    static LOOK: Cell<Look> = const { Cell::new(Look::Slab) };
+}
+
+pub fn look() -> Look {
+    LOOK.get()
 }
 
 pub fn pal() -> Palette {
@@ -60,7 +66,10 @@ pub fn is_dark(c: Color32) -> bool {
 }
 
 /// Sets colours and measures for this frame. `motion` off makes everything jump to its end.
-pub fn dress(ctx: &Context, to: Palette, motion: bool) {
+pub fn dress(ctx: &Context, to: Palette, motion: bool, style: Look) {
+    if LOOK.replace(style) != style {
+        super::fonts::set(ctx, style);
+    }
     let now = NOW.replace((NOW.get().0, motion)).0;
     let id = Id::unique("theme");
     let (mut from, last) = ctx.data(|d| d.get_temp::<(Palette, Palette)>(id)).unwrap_or((to, to));
@@ -223,19 +232,38 @@ pub fn medium(size: f32) -> FontId {
 
 /// Capitals in the style of the website. Ends with … after `rows` lines.
 pub fn caps(p: &Painter, text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
-    plain(p, &text.to_uppercase(), font, color, width, rows)
+    let text = match look() {
+        Look::Slab => text.to_uppercase(),
+        Look::Minimal => text.to_owned(),
+        Look::Terminal => text.to_lowercase(),
+    };
+    plain(p, &text, font, color, width, rows)
 }
 
 pub fn plain(p: &Painter, text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
-    let format = TextFormat { extra_letter_spacing: font.size * 0.04, line_height: Some(font.size * 1.4), font_id: font, color, ..Default::default() };
+    let format = TextFormat { extra_letter_spacing: if look() == Look::Minimal { 0.0 } else { font.size * 0.04 }, line_height: Some(font.size * 1.4), font_id: font, color, ..Default::default() };
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     job.wrap = TextWrapping { max_width: width, max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
     p.layout_job(job)
 }
 
+/// Words written in capitals are only loud in the Slab style.
+fn recased(text: &str, look: Look) -> std::borrow::Cow<'_, str> {
+    let shouted = text.chars().any(char::is_uppercase) && !text.chars().any(char::is_lowercase);
+    match look {
+        Look::Minimal if shouted => {
+            let mut c = text.chars();
+            c.next().map(|first| first.to_string() + &c.as_str().to_lowercase()).unwrap_or_default().into()
+        }
+        Look::Terminal if shouted => text.to_lowercase().into(),
+        _ => text.into(),
+    }
+}
+
 /// A line or paragraph of text.
 pub fn text(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Response {
-    let g = plain(ui.painter(), text, font(size), color, ui.available_width(), usize::MAX);
+    let calm = recased(text, look());
+    let g = plain(ui.painter(), &calm, font(size), color, ui.available_width(), usize::MAX);
     let (rect, r) = ui.allocate_exact_size(g.size(), Sense::hover());
     r.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     ui.painter().galley(rect.min, g, color);
@@ -243,7 +271,12 @@ pub fn text(ui: &mut Ui, text: &str, size: f32, color: Color32) -> Response {
 }
 
 pub fn label(ui: &mut Ui, s: &str) -> Response {
-    text(ui, &s.to_uppercase(), 11.5, pal().soft)
+    let s = match look() {
+        Look::Slab => s.to_uppercase(),
+        Look::Minimal => s.to_owned(),
+        Look::Terminal => s.to_lowercase(),
+    };
+    text(ui, &s, 11.5, pal().soft)
 }
 
 /// A heading with a line that fills the rest of the row.
@@ -412,9 +445,16 @@ pub fn lift(ui: &Ui, rect: Rect, r: &Response, height: f32) -> (Rect, f32) {
     }
     let pressed = follow(ctx, r.id.with("down"), down as u8 as f32, if down { 0.06 } else { 0.15 }, EASE);
     let high = height * up * (1.0 - pressed);
-    if high > 0.05 {
-        ui.painter().rect_filled(rect.translate(Vec2::splat(0.0)), 0.0, pal().accent);
+    match look() {
+        // A soft shadow instead of the block, and only the slightest lift.
+        Look::Minimal if high > 0.05 => {
+            let soft = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha((70.0 * up) as u8) };
+            ui.painter().add(soft.as_shape(rect, 10.0));
+        }
+        Look::Slab if high > 0.05 => _ = ui.painter().rect_filled(rect, 0.0, pal().accent),
+        _ => {}
     }
+    let high = if look() == Look::Slab { high } else { high / 3.0 };
     (Rect::from_center_size(rect.center() - Vec2::splat(high), rect.size() * (1.0 - 0.03 * pressed)), up)
 }
 
@@ -471,7 +511,8 @@ impl Widget for Push<'_> {
         let pic = if self.small { 9.0 } else { 14.0 };
         let gap = if self.icon.is_some() && !self.text.is_empty() { 8.0 } else { 0.0 };
         let room = ui.available_width() - pad * 2.0 - gap - if self.icon.is_some() { pic } else { 0.0 };
-        let g = caps(ui.painter(), self.text, medium(size), Color32::PLACEHOLDER, room.max(10.0), 1);
+        let bracketed = (look() == Look::Terminal && !self.text.is_empty()).then(|| format!("[{}]", self.text));
+        let g = caps(ui.painter(), bracketed.as_deref().unwrap_or(self.text), medium(size), Color32::PLACEHOLDER, room.max(10.0), 1);
         let inner = g.size().x + gap + if self.icon.is_some() { pic } else { 0.0 };
         let wide = if self.text.is_empty() { high } else if self.wide { ui.available_width() } else { inner + pad * 2.0 };
         let (rect, r) = ui.allocate_exact_size(vec2(wide, high), Sense::click());
@@ -888,6 +929,14 @@ pub fn dialog<R>(ctx: &Context, salt: &str, wide: f32, add: impl FnOnce(&mut Ui)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capitals_only_shout_in_slab() {
+        for (look, want) in [(Look::Slab, "NOTHING FOUND"), (Look::Minimal, "Nothing found"), (Look::Terminal, "nothing found")] {
+            assert_eq!(recased("NOTHING FOUND", look), want);
+            assert_eq!(recased("2560x1440", look), "2560x1440");
+        }
+    }
 
     #[test]
     fn curves() {

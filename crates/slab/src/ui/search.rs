@@ -2,6 +2,7 @@
 use super::installed::{matches, working};
 use super::kit::*;
 use super::library::Entry;
+use super::look::Look;
 use super::*;
 use egui::text::{CCursor, LayoutJob, TextWrapping};
 
@@ -443,7 +444,12 @@ impl App {
         let border = mix(p.ink, p.accent, flood);
         base.rect_stroke(whole, 0.0, Stroke::new(2.0 * scale, border), StrokeKind::Inside);
         let shadow = 8.0 * since(&ctx, self.search.opened, 0.34, 0.32, SPRING) * (1.0 - fold);
-        base.set(below, Shape::Vec(vec![Shape::rect_filled(whole.translate(Vec2::splat(shadow)), 0.0, p.accent), Shape::rect_filled(whole, 0.0, p.paper)]));
+        let under = match look() {
+            Look::Slab => Shape::rect_filled(whole.translate(Vec2::splat(shadow)), 0.0, p.accent),
+            Look::Minimal => egui::Shadow { offset: [0, shadow as i8], blur: 28, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(whole, 12.0).into(),
+            Look::Terminal => Shape::Noop,
+        };
+        base.set(below, Shape::Vec(vec![under, Shape::rect_filled(whole, 0.0, p.paper)]));
 
         if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !whole.contains(at))) {
             self.search.leave(now);

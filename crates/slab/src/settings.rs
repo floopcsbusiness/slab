@@ -103,6 +103,8 @@ pub struct Colors {
     pub light: String,
     /// Replaces the accent of every theme. Empty to leave them alone.
     pub accent: String,
+    /// minimal or terminal; empty for the standard style.
+    pub style: String,
     /// The ones the user made.
     pub themes: Vec<Theme>,
 }

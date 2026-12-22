@@ -17,6 +17,7 @@ Status: **built, version 1.3.0** (December 2026).
 - Quick switcher (`Ctrl+Alt+S`): a small window with search, sorting and the cards. Its own process (`--switch`), gone when closed. Arrow keys and pointer share one highlight.
 - Search box (`Ctrl+Alt+F`): type a name, Enter shows the wallpaper. Its own process (`--search`) and see-through window (`ui/search.rs`). Names that start with the words come first, then words in the name, then tags. What the library hides stays hidden. Settings from before get the hotkey once, unless it is taken.
 - Themes (Settings, Look): five dark and five light ones, an accent color of your own, and a maker for new ones (background, text, accent; the rest follows from these). Dark, light or like Windows picks between the chosen dark and light theme.
+- Styles (Settings, Look): Slab, Minimal (soft corners, Segoe UI, dark and light) and Terminal (green on black, Consolas, scanlines). Pages draw the Slab way; `ui/look.rs` reshapes lines, corners and pictures afterwards. Themes belong to Slab, the accent color to all three.
 - Icons scatter into pixels and gather into the next one when a state changes, and scatter once when a plain icon button is clicked (`morph` in `kit.rs`, from the user's own website). Nothing moves on its own, and `Movement in this window` switches it off.
 - Tray icon, hotkeys, screensaver, own picture as Windows background, icon hiding.
 - On first start it takes over the wallpaper, options and playlists set in WE. It never writes to WE's settings.
