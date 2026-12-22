@@ -43,8 +43,8 @@ fn one(gpu: &Rc<Gpu>, dir: &Path, out: &Path, secs: f32) -> engine::Result<Strin
     }
     let dt = 1.0 / 30.0;
     for _ in 0..(secs / dt) as usize {
-        scene.step(dt, Input { pointer: [0.5; 2], ..Default::default() }, &Spectrum::default());
-        scene.draw(Spectrum::default())?;
+        scene.step(dt, Input { pointer: [0.5; 2], ..Default::default() }, Spectrum::default());
+        scene.draw()?;
     }
     let problems = scene.problems();
     if std::env::var("SHOW").is_ok() {

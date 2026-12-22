@@ -1,7 +1,7 @@
 use crate::Result;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::fs::FileExt;
 use std::path::Path;
 
@@ -9,6 +9,50 @@ use std::path::Path;
 pub struct Package {
     file: File,
     entries: HashMap<String, (u64, usize)>,
+}
+
+/// Part of a file, read piece by piece.
+pub struct Stream {
+    file: File,
+    start: u64,
+    len: u64,
+    at: u64,
+}
+
+impl Stream {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        Ok(Self { len: file.metadata()?.len(), file, start: 0, at: 0 })
+    }
+
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = (buf.len() as u64).min(self.len.saturating_sub(self.at)) as usize;
+        let n = if n == 0 { 0 } else { self.file.seek_read(&mut buf[..n], self.start + self.at)? };
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Stream {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.at.checked_add_signed(n),
+            SeekFrom::End(n) => self.len.checked_add_signed(n),
+        };
+        self.at = at.ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
 }
 
 /// Case-insensitive, forward-slash form used to look up archive entries.
@@ -59,6 +103,12 @@ impl Package {
         }
         drop(r);
         Ok(Self { file, entries })
+    }
+
+    /// An entry as a file of its own, for things too long to load at once.
+    pub fn stream(&self, name: &str) -> Option<Stream> {
+        let &(start, len) = self.entries.get(&normalize(name))?;
+        Some(Stream { file: self.file.try_clone().ok()?, start, len: len as u64, at: 0 })
     }
 
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {

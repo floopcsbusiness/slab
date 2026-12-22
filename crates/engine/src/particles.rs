@@ -88,7 +88,7 @@ impl Audio {
             return 1.0;
         }
         let (from, to) = (self.from.min(self.to), self.from.max(self.to));
-        let mean = |c: usize| s.b16[c][from..=to].iter().sum::<f32>() / (to - from + 1) as f32;
+        let mean = |c: usize| s.look().b16[c][from..=to].iter().sum::<f32>() / (to - from + 1) as f32;
         let v = match self.mode {
             1 => mean(0),
             2 => mean(1),

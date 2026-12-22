@@ -436,7 +436,10 @@ impl World {
             text: None,
             alive: true,
             generation,
-            play: Player::default(),
+            play: {
+                let silent = kind == Kind::Sound && o["startsilent"].as_bool() == Some(true);
+                Player { playing: !silent, active: Cell::new(!silent), ..Default::default() }
+            },
             world: M4::IDENTITY,
             shown: false,
             json: Rc::new(Value::Null),

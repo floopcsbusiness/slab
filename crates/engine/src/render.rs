@@ -383,6 +383,11 @@ impl Renderer {
         }
     }
 
+    /// Whether the last frame used the levels of what the computer plays.
+    pub fn hears(&self) -> bool {
+        self.now.frame.spectrum.used.get()
+    }
+
     /// Draws the whole scene into `screen.main`.
     pub fn draw(&mut self, world: &World, spectrum: Spectrum) -> Result<()> {
         self.frame_no += 1;

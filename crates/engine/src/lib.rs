@@ -9,6 +9,8 @@ pub mod pass;
 pub mod puppet;
 pub mod render;
 pub mod scene;
+pub mod sound;
+pub mod capture;
 pub mod script;
 pub mod shader;
 pub mod text;

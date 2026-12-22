@@ -33,13 +33,22 @@ pub struct Frame {
 }
 
 /// Audio levels per frequency band, left channel first, in three resolutions.
+#[derive(Clone)]
 pub struct Spectrum {
     pub b16: [[f32; 16]; 2],
     pub b32: [[f32; 32]; 2],
     pub b64: [[f32; 64]; 2],
+    /// Whether anything looked at the levels.
+    pub used: std::cell::Cell<bool>,
 }
 
 impl Spectrum {
+    /// Remembers that something needs the levels.
+    pub fn look(&self) -> &Self {
+        self.used.set(true);
+        self
+    }
+
     /// All levels in a row, the way scripts take them.
     pub fn levels(&self) -> Vec<f32> {
         [self.b16.as_flattened(), self.b32.as_flattened(), self.b64.as_flattened()].concat()
@@ -48,7 +57,7 @@ impl Spectrum {
 
 impl Default for Spectrum {
     fn default() -> Self {
-        Self { b16: [[0.0; 16]; 2], b32: [[0.0; 32]; 2], b64: [[0.0; 64]; 2] }
+        Self { b16: [[0.0; 16]; 2], b32: [[0.0; 32]; 2], b64: [[0.0; 64]; 2], used: Default::default() }
     }
 }
 
@@ -372,9 +381,9 @@ fn engine_value(s: Sys, f: &Frame, d: &Draw, tex: &[Option<Bound>; SLOTS], out: 
         Sys::ViewProj => out(&f.cameras[d.deep as usize].0.0, 4),
         Sys::Ambient => out(&f.ambient, 3),
         Sys::Skylight => out(&f.skylight, 3),
-        Sys::Spectrum16(c) => out(&f.spectrum.b16[c], 1),
-        Sys::Spectrum32(c) => out(&f.spectrum.b32[c], 1),
-        Sys::Spectrum64(c) => out(&f.spectrum.b64[c], 1),
+        Sys::Spectrum16(c) => out(&f.spectrum.look().b16[c], 1),
+        Sys::Spectrum32(c) => out(&f.spectrum.look().b32[c], 1),
+        Sys::Spectrum64(c) => out(&f.spectrum.look().b64[c], 1),
         Sys::Model => out(&d.model.0, 4),
         Sys::ModelInv => out(&d.model.inverse().0, 4),
         Sys::Mvp => out(&d.mvp.0, 4),

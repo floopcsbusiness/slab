@@ -3,6 +3,7 @@ use crate::gfx::Gpu;
 use crate::pass::Spectrum;
 use crate::render::Renderer;
 use crate::script::Scripts;
+use crate::sound::{Output, Sounds};
 use crate::value::Val;
 use crate::world::{Input, Storage, World};
 use formats::Result;
@@ -34,6 +35,9 @@ pub struct Scene {
     pub world: Rc<RefCell<World>>,
     pub renderer: Renderer,
     scripts: Option<Scripts>,
+    files: Rc<Source>,
+    sounds: Sounds,
+    spectrum: Spectrum,
 }
 
 impl Scene {
@@ -55,27 +59,38 @@ impl Scene {
         (world.storage, world.screensaver) = (options.storage, options.screensaver);
         world.transforms();
         let (hdr, depth) = (world.general.flag("hdr", false), world.objects.iter().any(|o| o.kind == crate::world::Kind::Model));
-        let renderer = Renderer::new(gpu.clone(), files, options.cache, options.size[0], options.size[1], hdr, depth)?;
+        let renderer = Renderer::new(gpu.clone(), files.clone(), options.cache, options.size[0], options.size[1], hdr, depth)?;
         let world = Rc::new(RefCell::new(world));
         let scripts = Scripts::new(&world, Value::Object(list), options.media).unwrap_or_else(|e| {
             world.borrow_mut().problems.push(e);
             None
         });
-        Ok(Self { world, renderer, scripts })
+        Ok(Self { world, renderer, scripts, files, sounds: Sounds::default(), spectrum: Spectrum::default() })
     }
 
-    /// Moves everything on by `dt` seconds.
-    pub fn step(&mut self, dt: f32, input: Input, spectrum: &Spectrum) {
+    /// Moves everything on by `dt` seconds. `spectrum` is only needed while `hears` says so.
+    pub fn step(&mut self, dt: f32, input: Input, spectrum: Spectrum) {
         self.world.borrow_mut().advance(dt, input);
+        self.spectrum = spectrum;
         if let Some(s) = &mut self.scripts {
-            let levels = self.world.borrow().listens.then(|| spectrum.levels());
+            let levels = self.world.borrow().listens.then(|| self.spectrum.levels());
             s.frame(levels.as_deref());
         }
         self.world.borrow_mut().settle();
     }
 
-    pub fn draw(&mut self, spectrum: Spectrum) -> Result<()> {
-        self.renderer.draw(&self.world.borrow(), spectrum)
+    pub fn draw(&mut self) -> Result<()> {
+        self.renderer.draw(&self.world.borrow(), self.spectrum.clone())
+    }
+
+    /// Whether anything in the last frame reacted to sound.
+    pub fn hears(&self) -> bool {
+        self.world.borrow().listens || self.renderer.hears()
+    }
+
+    /// Keeps the wallpaper's own sounds going. Call this once per frame, also while muted.
+    pub fn play(&mut self, output: Option<&Output>, volume: f32) {
+        self.sounds.step(&mut self.world.borrow_mut(), &self.files, output, volume);
     }
 
     /// Applies changed user properties, given as `{ name: value }`.

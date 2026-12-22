@@ -1,4 +1,4 @@
-use crate::pkg::Package;
+use crate::pkg::{Package, Stream};
 use crate::{Result, json};
 use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
@@ -32,6 +32,12 @@ impl Source {
             return Some(b);
         }
         std::iter::once(&self.dir).chain(&self.shared).chain(self.extra.borrow().iter()).find_map(|r| std::fs::read(safe_join(r, name)?).ok())
+    }
+
+    /// Like `read`, for files that are too long to load at once.
+    pub fn stream(&self, name: &str) -> Option<Stream> {
+        let packed = self.package.as_ref().and_then(|p| p.stream(name));
+        packed.or_else(|| std::iter::once(&self.dir).chain(&self.shared).find_map(|r| Stream::open(&safe_join(r, name)?).ok()))
     }
 
     /// Also looks for files inside this folder of the shared assets from now on.
