@@ -7,6 +7,7 @@ use crate::shader::Combos;
 use crate::value::{Curve, Play, Script, Setting, User, Val};
 use formats::Result;
 use formats::json::{self, Value};
+use formats::mdl::Mdl;
 use formats::source::Source;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -117,6 +118,8 @@ pub enum Slot {
     Constant(usize, usize, usize, Rc<str>),
     Material(usize, Rc<str>),
     Instance(usize, Rc<str>),
+    /// A puppet animation: layer, position in its list, `visible`, `blend` or `rate`.
+    Animation(usize, usize, Rc<str>),
 }
 
 impl Slot {
@@ -124,12 +127,12 @@ impl Slot {
     pub fn object(&self) -> Option<usize> {
         match self {
             Self::General(_) => None,
-            Self::Object(o, _) | Self::EffectVisible(o, _) | Self::Constant(o, ..) | Self::Material(o, _) | Self::Instance(o, _) => Some(*o),
+            Self::Object(o, _) | Self::EffectVisible(o, _) | Self::Constant(o, ..) | Self::Material(o, _) | Self::Instance(o, _) | Self::Animation(o, ..) => Some(*o),
         }
     }
     pub fn name(&self) -> &str {
         match self {
-            Self::Object(_, n) | Self::General(n) | Self::Constant(.., n) | Self::Material(_, n) | Self::Instance(_, n) => n,
+            Self::Object(_, n) | Self::General(n) | Self::Constant(.., n) | Self::Material(_, n) | Self::Instance(_, n) | Self::Animation(.., n) => n,
             Self::EffectVisible(..) => "visible",
         }
     }
@@ -168,6 +171,7 @@ pub struct World {
     pub user: HashMap<String, Val>,
     pub user_rev: u32,
     pub bindings: Vec<Binding>,
+    models: HashMap<String, Option<Rc<Mdl>>>,
     pub time: f64,
     pub dt: f32,
     pub input: Input,
@@ -227,6 +231,7 @@ impl World {
             user,
             user_rev: 1,
             bindings: Vec::new(),
+            models: HashMap::new(),
             time: 0.0,
             dt: 0.0,
             input: Input { pointer: [0.5; 2], down: false },
@@ -305,6 +310,20 @@ impl World {
         for (k, v) in o.as_object().into_iter().flatten().filter(|(k, v)| !SKIP.contains(&k.as_str()) && !v.is_null()) {
             self.bind(Slot::Object(i, k.as_str().into()), Setting::parse(v));
         }
+        let bones = match kind {
+            Kind::Image => o["image"].as_str().and_then(|m| self.files.json(m).ok()).and_then(|m| Some(m["puppet"].as_str()?.to_owned())),
+            Kind::Model => o["model"].as_str().map(str::to_owned),
+            _ => None,
+        };
+        self.objects[i].puppet = bones.and_then(|f| self.model(&f)).filter(|m| !m.bones.is_empty()).map(Puppet::new);
+        for v in o["animationlayers"].as_array().into_iter().flatten() {
+            let Some(l) = self.objects[i].puppet.as_mut().and_then(|p| p.add_layer(v)) else { continue };
+            for k in ["visible", "blend", "rate"] {
+                if let Some(v) = v.get(k).filter(|v| !v.is_null()) {
+                    self.bind(Slot::Animation(i, l, k.into()), Setting::parse(v));
+                }
+            }
+        }
         for (k, v) in o["instanceoverride"].as_object().into_iter().flatten().filter(|(k, _)| *k != "id") {
             self.bind(Slot::Instance(i, k.as_str().into()), Setting::parse(v));
         }
@@ -336,6 +355,16 @@ impl World {
         self.objects[i].json = Rc::new(o);
         self.order.push(i);
         i
+    }
+
+    /// Loads a model file once.
+    pub fn model(&mut self, name: &str) -> Option<Rc<Mdl>> {
+        if let Some(m) = self.models.get(name) {
+            return m.clone();
+        }
+        let m = self.files.read(name).and_then(|b| Mdl::parse(&b).ok()).map(Rc::new);
+        self.models.insert(name.into(), m.clone());
+        m
     }
 
     /// Turns parent ids into indices for layers from `first` on.
@@ -373,6 +402,14 @@ impl World {
             Slot::Material(o, n) => self.objects.get(*o)?.material.constants.get(n).cloned(),
             Slot::Instance(o, n) => self.objects.get(*o)?.instance.get(n).cloned(),
             Slot::Object(o, n) => self.objects.get(*o)?.get(n),
+            Slot::Animation(o, l, n) => {
+                let l = self.objects.get(*o)?.puppet.as_ref()?.layers.get(*l)?;
+                Some(match &**n {
+                    "visible" => Val::Bool(l.visible),
+                    "blend" => Val::Num(l.blend),
+                    _ => Val::Num(l.rate),
+                })
+            }
         }
     }
 
@@ -392,6 +429,15 @@ impl World {
             Slot::Constant(o, e, p, n) => {
                 if let Some(p) = self.objects.get_mut(*o).and_then(|o| o.effects.get_mut(*e)?.passes.get_mut(*p)) {
                     p.constants.set(n, v);
+                }
+            }
+            Slot::Animation(o, l, n) => {
+                if let Some(l) = self.objects.get_mut(*o).and_then(|o| o.puppet.as_mut()?.layers.get_mut(*l)) {
+                    match &**n {
+                        "visible" => l.visible = v.bool(),
+                        "blend" => l.blend = v.num().unwrap_or(l.blend),
+                        _ => l.rate = v.num().unwrap_or(l.rate),
+                    }
                 }
             }
             Slot::Material(o, n) => {

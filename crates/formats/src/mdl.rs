@@ -1,6 +1,8 @@
 use crate::reader::Reader;
 use crate::{Result, json};
 
+/// Uploaded to the GPU as is, so the field order matters.
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Vertex {
     pub pos: [f32; 3],
