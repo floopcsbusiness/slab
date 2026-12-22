@@ -565,7 +565,7 @@ impl App {
                 return;
             }
             let mut open = None;
-            cards(ui, "own", 190.0, own.len(), |i| Id::unique(("own", &own[i].key)), |ui, i, id, rect, late| {
+            cards(ui, "own", 190.0, own.len(), None, |i| Id::unique(("own", &own[i].key)), |ui, i, id, rect, late| {
                 let e = &own[i];
                 let (r, paint, image) = Tile { id, rect, title: &e.p.title, late, on: false, picked: false }.show(ui, |ctx, paint, image, _| self.picture(ctx, paint, id, image, e, false));
                 if !Self::ours(&e.p.dir) {

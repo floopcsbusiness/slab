@@ -345,7 +345,7 @@ impl App {
             return;
         }
         let salt = format!("workshop {}", self.workshop.list);
-        let near = cards(ui, &salt, self.set.browser.size, items.len(), |i| Id::unique(("item", items[i].id)), |ui, i, id, rect, late| self.item_card(ui, id, rect, &items[i], late));
+        let near = cards(ui, &salt, self.set.browser.size, items.len(), None, |i| Id::unique(("item", items[i].id)), |ui, i, id, rect, late| self.item_card(ui, id, rect, &items[i], late));
         let page = self.workshop.asked.as_ref().map_or(1, |a| a.page);
         if near && !self.workshop.waiting && page * PAGE < self.workshop.total {
             self.search_workshop(page + 1);

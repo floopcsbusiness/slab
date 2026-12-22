@@ -12,10 +12,11 @@ mod paint;
 mod playlists;
 mod start;
 mod steam;
+mod switcher;
 mod web;
 mod workshop;
 
-use crate::control::{Ask, Link, UI_CLASS};
+use crate::control::{Ask, Link, SWITCH_CLASS, UI_CLASS};
 use crate::settings::{self, Action, Do, Layout, Settings};
 use egui::*;
 use egui_winit::winit;
@@ -29,19 +30,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
 use windows::core::{BOOL, Interface};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowId, WindowLevel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -50,6 +51,8 @@ pub enum Page {
     Playlists,
     Editor,
     Settings,
+    /// The small window with only the wallpapers.
+    Switch,
 }
 
 const PAGES: [(Page, &str); 5] = [(Page::Installed, "Installed"), (Page::Workshop, "Workshop"), (Page::Playlists, "Playlists"), (Page::Editor, "Editor"), (Page::Settings, "Settings")];
@@ -134,6 +137,7 @@ pub struct App {
     pub options: options::State,
     pub workshop: workshop::State,
     pub editor: editor::State,
+    pub switcher: switcher::State,
     gpu: Rc<Gpu>,
 }
 
@@ -167,6 +171,7 @@ impl App {
             options: Default::default(),
             workshop: Default::default(),
             editor: Default::default(),
+            switcher: Default::default(),
             gpu,
         }
     }
@@ -250,7 +255,7 @@ impl App {
             Sure::RemoveProfile(n) => self.set.profiles.retain(|p| p.name != n),
             Sure::Reset => {
                 let new = Settings { screens: self.set.screens.clone(), layout: self.set.layout, ..Default::default() };
-                self.set = Settings { general: settings::General { welcomed: true, ..Default::default() }, ..new };
+                self.set = Settings { general: settings::General { welcomed: true, ..Default::default() }, hotkeys: Settings::first().hotkeys, ..new };
                 self.say("Everything is back to how it was at first", false);
             }
         }
@@ -275,9 +280,11 @@ impl App {
             }
         }
         self.hear_steam();
-        self.header(ui);
-        self.both(ui);
-        self.dropped(&ctx);
+        if self.page != Page::Switch {
+            self.header(ui);
+            self.both(ui);
+            self.dropped(&ctx);
+        }
         let page = self.page;
         CentralPanel::no_frame().show(ui, |ui| match page {
             Page::Workshop => self.workshop_page(ui),
@@ -285,8 +292,11 @@ impl App {
             Page::Settings => self.options_page(ui),
             Page::Editor => self.editor_page(ui),
             Page::Installed => self.installed_page(ui),
+            Page::Switch => self.switcher_page(ui),
         });
-        self.welcome(&ctx);
+        if self.page != Page::Switch {
+            self.welcome(&ctx);
+        }
         self.questions(&ctx);
         self.show_notes(&ctx);
         if self.set != self.told {
@@ -532,6 +542,18 @@ impl Main {
         if w > 0 && h > 0 && link.state.screens.iter().any(visible) {
             a = a.with_position(winit::dpi::PhysicalPosition::new(x, y)).with_inner_size(winit::dpi::PhysicalSize::new(w, h));
         }
+        let here = if self.page == Page::Switch { pointer_screen(&link.state.screens) } else { 0 };
+        if self.page == Page::Switch {
+            let [w, h] = switcher::SIZE;
+            a = a.with_class_name(SWITCH_CLASS).with_decorations(false).with_resizable(false).with_maximized(false).with_skip_taskbar(true).with_window_level(WindowLevel::AlwaysOnTop);
+            a = a.with_min_inner_size(winit::dpi::LogicalSize::new(400.0, 300.0)).with_inner_size(winit::dpi::LogicalSize::new(w, h));
+            if let Some([x, y, sw, sh]) = link.state.screens.get(here).map(|s| s.rect) {
+                let at = |m: &winit::monitor::MonitorHandle| (m.position().x, m.position().y) == (x, y);
+                let scale = el.available_monitors().find(at).map_or(1.0, |m| m.scale_factor()) as f32;
+                let (w, h) = ((w * scale).min(sw as f32 * 0.9) as i32, (h * scale).min(sh as f32 * 0.9) as i32);
+                a = a.with_position(winit::dpi::PhysicalPosition::new(x + (sw - w) / 2, y + (sh - h) / 2)).with_inner_size(winit::dpi::PhysicalSize::new(w, h));
+            }
+        }
         #[cfg(feature = "drive")]
         if let Some(d) = &self.drive {
             a = d.window(a);
@@ -571,6 +593,10 @@ impl Main {
         let mut input = egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, el, Some(window.scale_factor() as f32), window.theme(), Some(16384));
         input.init_accesskit(el, &window, self.proxy.clone());
         let mut app = App::new(&self.ctx, gpu.clone(), link, handle, self.page);
+        app.screen = here;
+        if let Some(s) = app.shown() {
+            app.pick = Some(s.folder.clone()).filter(|f| !f.is_empty());
+        }
         app.system_dark = window.theme() != Some(winit::window::Theme::Light);
         Ok(Shell { window, gpu, chain, back: None, painter, input, app, painted: None })
     }
@@ -625,9 +651,12 @@ impl Shell {
     /// Remembers where the window was.
     fn leave(&mut self) {
         self.app.save_work();
+        let small = self.app.page == Page::Switch;
         let b = &mut self.app.set.browser;
-        b.maximized = self.window.is_maximized();
-        if !b.maximized && !self.window.is_minimized().unwrap_or(false) {
+        if !small {
+            b.maximized = self.window.is_maximized();
+        }
+        if !small && !b.maximized && !self.window.is_minimized().unwrap_or(false) {
             let (p, s) = (self.window.outer_position().unwrap_or_default(), self.window.inner_size());
             b.window = [p.x, p.y, s.width as i32, s.height as i32];
         }
@@ -636,6 +665,13 @@ impl Shell {
             let _ = self.app.link.ask(&Ask::Change(d));
         }
     }
+}
+
+/// The screen the mouse is on, by its place in the list.
+fn pointer_screen(all: &[crate::screens::Screen]) -> usize {
+    let mut p = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    all.iter().position(|s| (s.rect[0]..s.rect[0] + s.rect[2]).contains(&p.x) && (s.rect[1]..s.rect[1] + s.rect[3]).contains(&p.y)).unwrap_or(0)
 }
 
 /// The title bar gets the colours of the rest.
@@ -706,6 +742,11 @@ impl ApplicationHandler<Wake> for Main {
                 s.leave();
                 el.exit();
             }
+            // Clicking anywhere else puts it away.
+            WindowEvent::Focused(false) if s.app.page == Page::Switch => {
+                s.leave();
+                el.exit();
+            }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => s.resize(size.width, size.height),
             WindowEvent::ThemeChanged(t) => s.app.system_dark = t == winit::window::Theme::Dark,
             WindowEvent::RedrawRequested => {
@@ -730,6 +771,10 @@ impl ApplicationHandler<Wake> for Main {
                     }
                     s.present().map(|_| wait)
                 });
+                if s.app.switcher.close {
+                    s.leave();
+                    return el.exit();
+                }
                 match done {
                     Ok(Duration::ZERO) => s.window.request_redraw(),
                     Ok(wait) => el.set_control_flow(Instant::now().checked_add(wait).map_or(ControlFlow::Wait, ControlFlow::WaitUntil)),

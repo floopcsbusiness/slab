@@ -19,7 +19,7 @@ mod wall;
 use formats::Result;
 use std::io::Write;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -35,6 +35,7 @@ fn main() {
     let first = a.first().map(|s| s.to_lowercase()).unwrap_or_default();
     let done = match first.as_str() {
         "--player" => player(),
+        "--switch" => player_window().and_then(|_| ui::run(ui::Page::Switch)),
         "--install" => install::install(),
         "--uninstall" => install::uninstall(),
         "-control" | "--control" => command(&a[1..]),
@@ -135,6 +136,14 @@ pub fn open_interface() {
             let _ = SetForegroundWindow(h);
         },
         Err(_) => spawn(&[]),
+    }
+}
+
+/// Brings up the small window for changing the wallpaper, or takes it away again.
+pub fn open_switcher() {
+    match unsafe { FindWindowW(&HSTRING::from(control::SWITCH_CLASS), None) } {
+        Ok(h) => _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) },
+        Err(_) => spawn(&["--switch"]),
     }
 }
 

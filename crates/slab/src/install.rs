@@ -37,7 +37,7 @@ fn stop() -> Result<()> {
     let t = Instant::now();
     loop {
         let mut left = false;
-        for class in [control::PLAYER_CLASS, control::UI_CLASS] {
+        for class in [control::PLAYER_CLASS, control::UI_CLASS, control::SWITCH_CLASS] {
             if let Ok(h) = unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(&HSTRING::from(class), None) } {
                 left = true;
                 let _ = unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) };

@@ -12,7 +12,9 @@ pub struct State {
     /// The folder that is looked into.
     pub shelf: Option<String>,
     new_shelf: String,
-    found: Vec<Rc<Entry>>,
+    pub found: Vec<Rc<Entry>>,
+    /// How many cards are next to each other.
+    pub columns: usize,
     /// What the list was made from.
     made_of: Option<(u64, String, Option<String>, Browser, BTreeSet<String>)>,
 }
@@ -58,13 +60,13 @@ impl App {
                     self.refresh_list();
                     self.toolbar(ui);
                     ui.add_space(6.0);
-                    self.grid(ui);
+                    self.grid(ui, None);
                 })
             });
         });
     }
 
-    fn refresh_list(&mut self) {
+    pub fn refresh_list(&mut self) {
         let b = &self.set.browser;
         let now = (self.library.version, self.installed.search.to_lowercase(), self.installed.shelf.clone(), b.clone(), self.set.favorites.clone());
         if self.installed.made_of.as_ref() == Some(&now) {
@@ -92,7 +94,7 @@ impl App {
         self.installed.made_of = Some(now);
     }
 
-    fn toolbar(&mut self, ui: &mut Ui) {
+    pub fn toolbar(&mut self, ui: &mut Ui) {
         // Two rows when there is not enough room for one.
         let wide = ui.available_width();
         let narrow = wide < 700.0;
@@ -131,18 +133,20 @@ impl App {
 
     fn search_field(&mut self, ui: &mut Ui, wide: f32) {
         let f = field(ui, &mut self.installed.search, "Search", wide, Some(SEARCH));
-        if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+        if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) || self.page == Page::Switch && ui.memory(|m| m.focused().is_none()) {
             f.request_focus();
         }
     }
 
-    fn grid(&mut self, ui: &mut Ui) {
+    /// `go` is a card to bring into view.
+    pub fn grid(&mut self, ui: &mut Ui, go: Option<usize>) {
         let found = self.installed.found.clone();
         if found.is_empty() {
             return self.nothing(ui);
         }
         let on = self.shown().map(|s| s.folder.clone());
-        cards(ui, "grid", self.set.browser.size, found.len(), |i| Id::unique(("card", &found[i].key)), |ui, i, id, rect, late| {
+        self.installed.columns = columns(ui, self.set.browser.size) as usize;
+        cards(ui, "grid", self.set.browser.size, found.len(), go, |i| Id::unique(("card", &found[i].key)), |ui, i, id, rect, late| {
             self.card(ui, id, rect, &found[i], late, on.as_deref() == Some(&found[i].key));
         });
     }
@@ -207,16 +211,21 @@ impl App {
         }
         if r.clicked() {
             self.pick = Some(e.key.clone());
-            if e.p.kind == Kind::Application {
-                self.say("Wallpapers that are programs are not supported", true);
-            } else if !on {
-                self.show_there(Action::Wallpaper(e.key.clone()));
-            }
+            self.use_card(e);
         }
         if r.secondary_clicked() {
             self.pick = Some(e.key.clone());
         }
         r.context_menu(|ui| self.card_menu(ui, e, favorite));
+    }
+
+    /// Puts a wallpaper on the chosen screen, unless it is there already.
+    pub fn use_card(&mut self, e: &Entry) {
+        if e.p.kind == Kind::Application {
+            self.say("Wallpapers that are programs are not supported", true);
+        } else if self.shown().is_none_or(|s| s.folder != e.key) {
+            self.show_there(Action::Wallpaper(e.key.clone()));
+        }
     }
 
     /// Draws a wallpaper's preview so that it fills `rect`.
@@ -531,18 +540,28 @@ impl Tile<'_> {
     }
 }
 
-/// Puts cards in rows and draws the ones in view. They walk to their new place when the list changes. Returns whether the end is near.
-pub fn cards(ui: &mut Ui, salt: &str, size: f32, count: usize, id: impl Fn(usize) -> Id, mut one: impl FnMut(&mut Ui, usize, Id, Rect, f32)) -> bool {
-    let gap = 18.0;
-    // Room for the bar, and for cards that rise under the pointer.
+const GAP: f32 = 18.0;
+
+/// How many cards fit next to each other. Leaves room for the bar, and for cards that rise under the pointer.
+fn columns(ui: &Ui, size: f32) -> f32 {
+    ((ui.available_width() - 24.0 + GAP) / (size + GAP)).floor().max(1.0)
+}
+
+/// Puts cards in rows and draws the ones in view, and scrolls to the card `go`. They walk to their new place when the list changes. Returns whether the end is near.
+pub fn cards(ui: &mut Ui, salt: &str, size: f32, count: usize, go: Option<usize>, id: impl Fn(usize) -> Id, mut one: impl FnMut(&mut Ui, usize, Id, Rect, f32)) -> bool {
+    let gap = GAP;
     let wide = ui.available_width() - 24.0;
-    let n = ((wide + gap) / (size + gap)).floor().max(1.0);
+    let n = columns(ui, size);
     let cell = (wide - gap * (n - 1.0)) / n;
     let high = cell + 36.0;
     let rows = (count as f32 / n).ceil();
     let r = ScrollArea::vertical().auto_shrink(false).id_salt(salt).show_viewport(ui, |ui, view| {
         ui.set_height(rows * (high + gap) + 20.0);
         let top = ui.max_rect().min + vec2(6.0, 8.0);
+        if let Some(i) = go {
+            let row = (i as f32 / n).floor();
+            ui.scroll_to_rect(Rect::from_min_size(top + vec2(0.0, row * (high + gap)), vec2(cell, high)).expand(8.0), None);
+        }
         let first = ((view.min.y / (high + gap)).floor().max(0.0) * n) as usize;
         let last = (((view.max.y / (high + gap)).ceil() + 1.0) * n) as usize;
         for i in first..last.min(count) {

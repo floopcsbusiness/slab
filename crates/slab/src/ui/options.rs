@@ -17,13 +17,14 @@ pub struct State {
 }
 
 const PARTS: [&str; 10] = ["When you are busy", "Exceptions", "Playback", "Look", "Windows", "Screensaver", "Hotkeys", "Folders", "Help", "Start over"];
-const ACTIONS: [(Action, &str); 10] = [
+const ACTIONS: [(Action, &str); 11] = [
     (Action::Pause, "Pause or go on"),
     (Action::Stop, "Stop or start"),
     (Action::Mute, "Sound on or off"),
     (Action::Next, "Next in the playlist"),
     (Action::Previous, "Previous in the playlist"),
     (Action::Open, "Open this window"),
+    (Action::Switcher, "Quick switcher"),
     (Action::Icons, "Hide or show the desktop icons"),
     (Action::Screenshot, "Save a picture of the wallpaper"),
     (Action::Screensaver, "Start the screensaver"),

@@ -156,7 +156,7 @@ unsafe extern "system" fn look(h: HWND, p: LPARAM) -> BOOL {
         let mut id = 0;
         GetWindowThreadProcessId(h, Some(&mut id));
         // Our own interface does not stop what it is meant to control.
-        let own = id == GetCurrentProcessId() || class(h) == crate::control::UI_CLASS;
+        let own = id == GetCurrentProcessId() || matches!(class(h).as_str(), crate::control::UI_CLASS | crate::control::SWITCH_CLASS);
         let exe = l.names.entry(id).or_insert_with(|| program(id)).clone();
         let maximized = zoomed && !full || zoomed && GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
         l.out.push(Other { exe, screen: i, focused: focused && !own, maximized, fullscreen: full && !maximized });

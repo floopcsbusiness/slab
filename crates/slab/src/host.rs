@@ -211,7 +211,7 @@ impl Host {
         let screens = screens::list();
         let first = Settings::load();
         let fresh = first.is_none();
-        let mut settings = first.unwrap_or_default();
+        let mut settings = first.unwrap_or_else(Settings::first);
         let library = settings.steam().map(|s| Library::locate(&s)).unwrap_or_default();
         if fresh && let Some(e) = &library.engine {
             let ids: Vec<_> = screens.iter().map(|s| s.id.clone()).collect();
@@ -406,6 +406,7 @@ impl Host {
                 self.change(s);
             }
             Action::Open => crate::open_interface(),
+            Action::Switcher => crate::open_switcher(),
             Action::Screensaver => crate::spawn(&["/s"]),
             Action::Screenshot => self.screenshot(),
             Action::Wallpaper(folder) => self.assign(screen, Show { wallpaper: folder, ..Default::default() }),
@@ -850,7 +851,9 @@ impl Host {
             self.hotkeys = self.settings.hotkeys.len();
             for (i, k) in self.settings.hotkeys.iter().enumerate() {
                 if let Some((mods, key)) = crate::hotkeys::parse(&k.keys) {
-                    let _ = RegisterHotKey(Some(self.window), i as i32 + 1, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, key);
+                    if RegisterHotKey(Some(self.window), i as i32 + 1, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, key).is_err() {
+                        crate::log(&format!("the hotkey {} is already used by another program", k.keys));
+                    }
                 }
             }
         }

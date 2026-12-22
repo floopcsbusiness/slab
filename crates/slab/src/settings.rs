@@ -150,6 +150,8 @@ pub enum Action {
     Previous,
     /// Opens the interface.
     Open,
+    /// Opens the small window for changing the wallpaper, or closes it.
+    Switcher,
     Icons,
     Screenshot,
     Screensaver,
@@ -336,6 +338,11 @@ fn file() -> PathBuf {
 }
 
 impl Settings {
+    /// How everything is at first.
+    pub fn first() -> Self {
+        Self { hotkeys: vec![Hotkey { keys: "Ctrl+Alt+S".into(), what: Action::Switcher }], ..Self::default() }
+    }
+
     /// `None` when there are none yet. A damaged file is kept aside instead of being overwritten.
     pub fn load() -> Option<Self> {
         let bytes = std::fs::read(file()).ok()?;
@@ -392,7 +399,7 @@ impl Settings {
         let config = json::parse(&std::fs::read(original.join("config.json")).ok()?).ok()?;
         let user = config.as_object()?.values().find(|v| v["general"].is_object())?;
         let (general, options) = (&user["general"], &user["general"]["user"]);
-        let mut s = Self::default();
+        let mut s = Self::first();
         if let Some(f) = json::num(&options["fps"]) {
             s.general.fps = (f as u32).clamp(5, 360);
         }
