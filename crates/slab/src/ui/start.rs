@@ -20,7 +20,7 @@ impl App {
         Panel::top("both").exact_size((46.0 * t).max(1.0)).resizable(false).frame(frame).show_separator_line(false).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                text(ui, "Wallpaper Engine is running too. Both draw on the same desktop.", 13.0, Color32::WHITE);
+                text(ui, "Wallpaper Engine is running too. Both draw on the same desktop.", 13.0, pal().on);
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if Push::icon(CLOSE).small().named(ui, "Leave both on").clicked() {
                         self.both_fine = true;

@@ -371,11 +371,11 @@ impl App {
         }
         match have {
             Have::No => {}
-            Have::Yes => _ = tag(&paint, image.left_top() + vec2(8.0, 8.0), "Installed", p.accent, Color32::WHITE),
+            Have::Yes => _ = tag(&paint, image.left_top() + vec2(8.0, 8.0), "Installed", p.accent, p.on),
             Have::Waiting => _ = tag(&paint, image.left_top() + vec2(8.0, 8.0), "Waiting", p.ink, p.paper),
             Have::Loading(done, all) => {
                 let share = done as f32 / all.max(1) as f32;
-                tag(&paint, image.left_top() + vec2(8.0, 8.0), &format!("{:.0}%", share * 100.0), p.accent, Color32::WHITE);
+                tag(&paint, image.left_top() + vec2(8.0, 8.0), &format!("{:.0}%", share * 100.0), p.accent, p.on);
                 let bar = Rect::from_min_max(pos2(image.min.x, image.max.y - 6.0), pos2(image.min.x + image.width() * share, image.max.y));
                 paint.rect_filled(bar, 0.0, p.accent);
             }

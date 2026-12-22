@@ -262,8 +262,8 @@ impl App {
                         ui.data_mut(|d| d.remove::<String>(key));
                     }
                 } else if list.change == Change::Weekday && k < 7 {
-                    let g = caps(&paint, DAYS[k], medium(11.0), p.accent, under.width(), 1);
-                    paint.galley(under.min + vec2(0.0, 6.0), g, p.accent);
+                    let g = caps(&paint, DAYS[k], medium(11.0), p.deep, under.width(), 1);
+                    paint.galley(under.min + vec2(0.0, 6.0), g, p.deep);
                 }
                 if ui.rect_contains_pointer(rect) && !held {
                     let x = Rect::from_min_size(image.right_top() + vec2(-34.0, 6.0), Vec2::splat(28.0));
@@ -336,7 +336,7 @@ impl App {
                     if on > 0.0 {
                         let spot = Rect::from_center_size(face.right_top() + vec2(-18.0, 18.0), Vec2::splat(24.0 * on));
                         paint.rect_filled(spot, 0.0, p.accent);
-                        icon(&paint, spot.center(), 13.0 * on, CHECK, Color32::WHITE);
+                        icon(&paint, spot.center(), 13.0 * on, CHECK, p.on);
                     }
                     if r.clicked() {
                         let items = &mut self.set.playlists[i].items;

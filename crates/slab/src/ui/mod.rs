@@ -13,6 +13,7 @@ mod playlists;
 mod start;
 mod steam;
 mod switcher;
+mod themes;
 mod web;
 mod workshop;
 
@@ -101,6 +102,7 @@ pub enum Sure {
     Unsubscribe(u64),
     RemovePlaylist(String),
     RemoveProfile(String),
+    RemoveTheme(String),
     Reset,
 }
 
@@ -253,8 +255,14 @@ impl App {
             Sure::Unsubscribe(id) => self.unsubscribe(id),
             Sure::RemovePlaylist(n) => self.set.playlists.retain(|p| p.name != n),
             Sure::RemoveProfile(n) => self.set.profiles.retain(|p| p.name != n),
+            Sure::RemoveTheme(n) => {
+                self.set.colors.themes.retain(|t| t.name != n);
+                self.options.making = None;
+            }
             Sure::Reset => {
-                let new = Settings { screens: self.set.screens.clone(), layout: self.set.layout, ..Default::default() };
+                // The themes someone made are work, not settings.
+                let colors = settings::Colors { themes: std::mem::take(&mut self.set.colors.themes), ..Default::default() };
+                let new = Settings { screens: self.set.screens.clone(), layout: self.set.layout, colors, ..Default::default() };
                 self.set = Settings { general: settings::General { welcomed: true, ..Default::default() }, hotkeys: Settings::first().hotkeys, ..new };
                 self.say("Everything is back to how it was at first", false);
             }
@@ -263,12 +271,7 @@ impl App {
 
     fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let dark = match self.set.general.theme.as_str() {
-            "light" => false,
-            "system" => self.system_dark,
-            _ => true,
-        };
-        dress(&ctx, dark, self.set.general.motion && self.motion);
+        dress(&ctx, self.colors(), self.set.general.motion && self.motion);
         self.library.take();
         self.pictures.take(&ctx);
         while let Ok((what, p)) = self.files.1.try_recv() {
@@ -325,8 +328,9 @@ impl App {
 
     /// Controls that are always there, from right to left.
     fn playback(&mut self, ui: &mut Ui) {
-        let dark = self.set.general.theme != "light" && (self.set.general.theme != "system" || self.system_dark);
-        if theme_switch(ui, dark).clicked() {
+        let dark = self.dark();
+        // It would change nothing that can be seen while a theme is being made.
+        if ui.add_enabled_ui(self.trying().is_none(), |ui| theme_switch(ui, dark)).inner.clicked() {
             self.set.general.theme = if dark { "light" } else { "dark" }.into();
         }
         ui.add_space(6.0);
@@ -496,7 +500,7 @@ struct Shell {
     painter: paint::Painter,
     input: egui_winit::State,
     app: App,
-    painted: Option<Color32>,
+    painted: Option<Palette>,
 }
 
 struct Main {
@@ -632,12 +636,12 @@ impl Shell {
         if let Some(srv) = app.editor.seen.take() {
             self.painter.put(editor::VIEW, srv);
         }
-        let paper = pal().paper;
-        let c = paper.to_array().map(|v| v as f32 / 255.0);
+        let p = pal();
+        let c = p.paper.to_array().map(|v| v as f32 / 255.0);
         unsafe { self.gpu.ctx.ClearRenderTargetView(&back.rtv, &c) };
         self.painter.draw(back, &shapes, out.textures_delta, out.pixels_per_point)?;
-        if self.painted != Some(paper) {
-            self.painted = Some(paper);
+        if self.painted != Some(p) {
+            self.painted = Some(p);
             title_bar(hwnd(&self.window));
         }
         Ok(out.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay))
@@ -678,7 +682,7 @@ fn pointer_screen(all: &[crate::screens::Screen]) -> usize {
 fn title_bar(h: HWND) {
     let p = pal();
     let rgb = |c: Color32| u32::from_le_bytes([c.r(), c.g(), c.b(), 0]);
-    for (what, v) in [(DWMWA_CAPTION_COLOR, rgb(p.paper)), (DWMWA_TEXT_COLOR, rgb(p.ink)), (DWMWA_BORDER_COLOR, rgb(p.ink)), (DWMWA_USE_IMMERSIVE_DARK_MODE, (p.paper.r() < 128) as u32)] {
+    for (what, v) in [(DWMWA_CAPTION_COLOR, rgb(p.paper)), (DWMWA_TEXT_COLOR, rgb(p.ink)), (DWMWA_BORDER_COLOR, rgb(p.ink)), (DWMWA_USE_IMMERSIVE_DARK_MODE, is_dark(p.paper) as u32)] {
         let _ = unsafe { DwmSetWindowAttribute(h, what, (&raw const v).cast(), 4) };
     }
 }

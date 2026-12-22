@@ -16,14 +16,16 @@ pub struct Palette {
     pub accent: Color32,
     /// Accent for small text, which needs more contrast.
     pub deep: Color32,
+    /// Text and icons on the accent.
+    pub on: Color32,
 }
 
-const fn hex(c: u32) -> Color32 {
+pub const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-const DARK: Palette = Palette { paper: hex(0x161616), surface: hex(0x1E1E1E), ink: hex(0xF1EEE8), soft: hex(0xA09C96), accent: hex(0xE5383B), deep: hex(0xFF6466) };
-const LIGHT: Palette = Palette { paper: hex(0xF4F1EA), surface: hex(0xFBF9F4), ink: hex(0x141414), soft: hex(0x5E5A52), accent: hex(0xD7263D), deep: hex(0xA81C2F) };
+pub const DARK: Palette = Palette { paper: hex(0x161616), surface: hex(0x1E1E1E), ink: hex(0xF1EEE8), soft: hex(0xA09C96), accent: hex(0xE5383B), deep: hex(0xFF6466), on: Color32::WHITE };
+pub const LIGHT: Palette = Palette { paper: hex(0xF4F1EA), surface: hex(0xFBF9F4), ink: hex(0x141414), soft: hex(0x5E5A52), accent: hex(0xD7263D), deep: hex(0xA81C2F), on: Color32::WHITE };
 
 thread_local! {
     static NOW: Cell<(Palette, bool)> = const { Cell::new((DARK, true)) };
@@ -38,17 +40,45 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_premultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
 }
 
+fn light(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+/// How well two colours can be told apart, from 1 to 21. Small text needs 4.5.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// White can be read better on it than black.
+pub fn is_dark(c: Color32) -> bool {
+    contrast(c, Color32::WHITE) > contrast(c, Color32::BLACK)
+}
+
 /// Sets colours and measures for this frame. `motion` off makes everything jump to its end.
-pub fn dress(ctx: &Context, dark: bool, motion: bool) {
-    let (_, before) = NOW.replace((NOW.get().0, motion));
-    let t = if motion || before { follow(ctx, Id::unique("theme"), dark as u8 as f32, 0.3, EASE) } else { dark as u8 as f32 };
-    let f = |g: fn(&Palette) -> Color32| mix(g(&LIGHT), g(&DARK), t);
-    let p = Palette { paper: f(|p| p.paper), surface: f(|p| p.surface), ink: f(|p| p.ink), soft: f(|p| p.soft), accent: f(|p| p.accent), deep: f(|p| p.deep) };
+pub fn dress(ctx: &Context, to: Palette, motion: bool) {
+    let now = NOW.replace((NOW.get().0, motion)).0;
+    let id = Id::unique("theme");
+    let (mut from, last) = ctx.data(|d| d.get_temp::<(Palette, Palette)>(id)).unwrap_or((to, to));
+    if last != to {
+        // While a colour is dragged the window keeps up with the pointer.
+        from = if ctx.input(|i| i.pointer.any_down()) { to } else { now };
+        kick(ctx, id.with("t"), 0.0, 1.0, 0.3);
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (from, to)));
+    let t = follow(ctx, id.with("t"), 1.0, 0.3, EASE);
+    let t = if motion { t } else { 1.0 };
+    let f = |g: fn(&Palette) -> Color32| mix(g(&from), g(&to), t);
+    let p = Palette { paper: f(|p| p.paper), surface: f(|p| p.surface), ink: f(|p| p.ink), soft: f(|p| p.soft), accent: f(|p| p.accent), deep: f(|p| p.deep), on: f(|p| p.on) };
     let first = NOW.replace((p, motion)).0 != p || ctx.cumulative_pass_nr() < 2;
     if !first {
         return;
     }
-    let mut s = Style { visuals: if t > 0.5 { Visuals::dark() } else { Visuals::light() }, ..Default::default() };
+    let mut s = Style { visuals: if is_dark(p.paper) { Visuals::dark() } else { Visuals::light() }, ..Default::default() };
     let v = &mut s.visuals;
     v.override_text_color = Some(p.ink);
     (v.panel_fill, v.window_fill, v.extreme_bg_color, v.faint_bg_color) = (p.paper, p.paper, p.surface, p.surface);
@@ -393,7 +423,7 @@ pub fn bar(ui: &mut Ui, share: Option<f32>, words: &str) {
     let g = caps(ui.painter(), words, medium(12.0), Color32::PLACEHOLDER, rect.width() - 20.0, 1);
     let at = rect.center() - g.size() / 2.0;
     ui.painter().galley(at, g.clone(), p.ink);
-    ui.painter().with_clip_rect(full.intersect(ui.clip_rect())).galley(at, g, Color32::WHITE);
+    ui.painter().with_clip_rect(full.intersect(ui.clip_rect())).galley(at, g, p.on);
 }
 
 /// A small label that can be switched on.
@@ -461,7 +491,7 @@ pub fn segments<T: PartialEq + Clone>(ui: &mut Ui, salt: &str, value: &mut T, op
     for ((cell, r), w) in cells.iter().zip(&words) {
         let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.15, EASE);
         let pos = cell.center() - w.size() / 2.0;
-        ui.painter().galley(pos, w.clone(), mix(p.ink, p.accent, h));
+        ui.painter().galley(pos, w.clone(), mix(p.ink, p.deep, h));
         inside.rect_filled(cell.intersect(thumb), 0.0, p.ink);
         inside.galley(pos, w.clone(), p.paper);
         ring(ui, cell.shrink(3.0), r);
@@ -487,7 +517,8 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     let travel = inner.width() - 16.0;
     let knob = Rect::from_min_max(pos2(inner.min.x + travel * low, inner.min.y), pos2(inner.min.x + travel * high + 16.0, inner.max.y));
     ui.painter().rect(rect, 0.0, mix(p.paper, p.accent, fill), Stroke::new(2.0, mix(p.ink, p.accent, h * (1.0 - fill))), StrokeKind::Inside);
-    ui.painter().rect_filled(knob.intersect(rect.shrink(2.0)), 0.0, p.ink);
+    let there = if contrast(p.ink, p.accent) >= 3.0 { p.ink } else { p.on };
+    ui.painter().rect_filled(knob.intersect(rect.shrink(2.0)), 0.0, mix(p.ink, there, fill));
     ring(ui, rect, &r);
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -648,7 +679,7 @@ pub fn row(ui: &mut Ui, id: Id, s: &str, on: bool) -> Response {
     let h = follow(ui.ctx(), id.with("over"), (r.hovered() || r.has_focus()) as u8 as f32, 0.12, EASE);
     let back = if on { p.ink } else { mix(p.paper, p.accent, h) };
     ui.painter().rect_filled(rect, 0.0, back);
-    let word = if on { p.paper } else { mix(p.ink, hex(0xFFFFFF), h) };
+    let word = if on { p.paper } else { mix(p.ink, p.on, h) };
     ui.painter().galley(pos2(rect.min.x + 10.0 + 4.0 * h, rect.center().y - g.size().y / 2.0), g, word);
     r
 }
@@ -741,9 +772,8 @@ pub fn colour(ui: &mut Ui, value: &mut [f32; 3], name: &str) -> bool {
         let mut t = ui.data(|d| d.get_temp::<String>(typed)).unwrap_or(shown.clone());
         let f = field(ui, &mut t, "hex", 190.0, None);
         if f.has_focus() {
-            let clean = t.trim().trim_start_matches('#');
-            if let (6, Ok(n)) = (clean.len(), u32::from_str_radix(clean, 16)) {
-                *value = [n >> 16, n >> 8 & 255, n & 255].map(|v| v as f32 / 255.0);
+            if let Some(n) = super::themes::parse(&t) {
+                *value = [n.r(), n.g(), n.b()].map(|v| v as f32 / 255.0);
             }
             ui.data_mut(|d| d.insert_temp(typed, t));
         } else {

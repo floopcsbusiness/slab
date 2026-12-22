@@ -14,6 +14,7 @@ pub struct State {
     here: usize,
     programs: Vec<String>,
     saver: Option<bool>,
+    pub making: Option<themes::Making>,
 }
 
 const PARTS: [&str; 10] = ["When you are busy", "Exceptions", "Playback", "Look", "Windows", "Screensaver", "Hotkeys", "Folders", "Help", "Start over"];
@@ -59,7 +60,7 @@ fn percent(ui: &mut Ui, words: &str, value: &mut u32) {
 }
 
 /// Words on the left, a control on the right.
-fn line<R>(ui: &mut Ui, words: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn line<R>(ui: &mut Ui, words: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         let wide = (ui.available_width() * 0.42).min(300.0);
         ui.allocate_ui_with_layout(vec2(wide, 34.0), egui::Layout::left_to_right(Align::Center), |ui| {
@@ -219,7 +220,7 @@ impl App {
                 if ui.add(Push::new("Reset settings").small()).clicked() {
                     self.question = Some(Question {
                         title: "Reset everything?".into(),
-                        text: "All settings, playlists, profiles, favorites and changed wallpapers go back to how they were at first. This cannot be undone.".into(),
+                        text: "All settings, playlists, profiles, favorites and changed wallpapers go back to how they were at first. The themes you made stay in the list. This cannot be undone.".into(),
                         yes: "Reset",
                         what: Sure::Reset,
                     });
@@ -321,7 +322,12 @@ impl App {
 
     fn look_options(&mut self, ui: &mut Ui) {
         let g = &mut self.set.general;
-        line(ui, "Colors", |ui| segments(ui, "theme", &mut g.theme, &[("dark".to_owned(), "Dark"), ("light".to_owned(), "Light"), ("system".to_owned(), "Like Windows")], 11.5));
+        if self.options.making.is_none() {
+            line(ui, "Colors", |ui| segments(ui, "theme", &mut g.theme, &[("dark".to_owned(), "Dark"), ("light".to_owned(), "Light"), ("system".to_owned(), "Like Windows")], 11.5));
+        }
+        self.theme_options(ui);
+        ui.add_space(6.0);
+        let g = &mut self.set.general;
         switch(ui, &mut g.motion, "Movement in this window");
         if !self.motion {
             text(ui, "Windows is set to show no animations, so nothing moves here either.", 12.0, pal().soft);

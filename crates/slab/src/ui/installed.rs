@@ -186,7 +186,7 @@ impl App {
             self.picture(ctx, paint, id, image, e, moves);
         });
         if on {
-            tag(&paint, image.left_top() + vec2(8.0, 8.0), "On", p.accent, Color32::WHITE);
+            tag(&paint, image.left_top() + vec2(8.0, 8.0), "On", p.accent, p.on);
         }
         let kind = if e.p.preset { "PRESET" } else { e.p.kind.label() };
         tag(&paint, pos2(image.min.x + 8.0, image.max.y - 27.0), kind, p.ink, p.paper);
@@ -350,7 +350,7 @@ impl App {
             }
             let line = if chosen { p.accent } else { mix(p.ink, p.accent, up) };
             ui.painter().rect_stroke(face, 0.0, Stroke::new(if chosen { 3.0 } else { 2.0 }, line), StrokeKind::Inside);
-            tag(ui.painter(), face.left_top() + vec2(8.0, 8.0), &(i + 1).to_string(), if chosen { p.accent } else { p.ink }, if chosen { Color32::WHITE } else { p.paper });
+            tag(ui.painter(), face.left_top() + vec2(8.0, 8.0), &(i + 1).to_string(), if chosen { p.accent } else { p.ink }, if chosen { p.on } else { p.paper });
             ring(ui, rect.shrink(4.0), &r);
         }
         let now = self.screen.min(screens.len().saturating_sub(1));
@@ -373,7 +373,7 @@ impl App {
             let g = caps(ui.painter(), &title, medium(12.5), p.ink, ui.available_width(), 2);
             let (rect, r) = ui.allocate_exact_size(g.size(), Sense::click());
             r.widget_info(|| WidgetInfo::labeled(Role::Link, true, &title));
-            ui.painter().galley(rect.min, g, if r.hovered() { p.accent } else { p.ink });
+            ui.painter().galley(rect.min, g, if r.hovered() { p.deep } else { p.ink });
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 self.pick = Some(shown.folder.clone());
             }

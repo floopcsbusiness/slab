@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct Settings {
     pub general: General,
+    pub colors: Colors,
     pub rules: Rules,
     pub apps: Vec<AppRule>,
     pub layout: Layout,
@@ -85,6 +86,29 @@ impl Default for General {
             welcomed: false,
         }
     }
+}
+
+/// Which themes are on. Apart from `General`, so a mistake in here costs nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Colors {
+    /// Names of the themes for dark and light; empty for the standard ones.
+    pub dark: String,
+    pub light: String,
+    /// Replaces the accent of every theme. Empty to leave them alone.
+    pub accent: String,
+    /// The ones the user made.
+    pub themes: Vec<Theme>,
+}
+
+/// Colours are written as `#RRGGBB`. All others follow from these three.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Theme {
+    pub name: String,
+    pub paper: String,
+    pub ink: String,
+    pub accent: String,
 }
 
 /// What happens to wallpapers, from least to most.
