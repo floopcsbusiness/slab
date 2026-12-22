@@ -36,7 +36,7 @@ fn one(gpu: &Rc<Gpu>, dir: &Path, out: &Path, secs: f32) -> engine::Result<Strin
     let assets = Path::new(STEAM).join("common/wallpaper_engine/assets");
     let t0 = Instant::now();
     let (w, h) = (1280, 720);
-    let options = Options { size: [w, h], cache: Some(std::env::temp_dir().join("slab-shaders")), ..Default::default() };
+    let options = Options { size: [w, h], cache: Some(std::env::temp_dir().join("slab-shaders")), draft: std::env::var_os("SLAB_DRAFT").and_then(|f| std::fs::read(f).ok()), ..Default::default() };
     let mut scene = Scene::load(gpu, &p, &assets, options)?;
     if let Some(n) = std::env::var("FX").ok().and_then(|v| v.parse().ok()) {
         scene.world.borrow_mut().objects.iter_mut().for_each(|o| o.effects.truncate(n));

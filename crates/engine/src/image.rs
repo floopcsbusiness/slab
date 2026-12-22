@@ -233,7 +233,7 @@ impl ImageLayer {
             l.mesh = Some(Mesh::new(r, &p.mdl.meshes, uv)?);
         }
         for e in &o.effects {
-            let chain = l.chain(r, e);
+            let chain = l.chain(r, e, o.id);
             if let Err(problem) = &chain {
                 r.problem(format!("{}: effect {}: {problem}", o.name, e.file));
             }
@@ -262,7 +262,7 @@ impl ImageLayer {
         self.size.map(|v| (v.round() as u32).clamp(1, 16384))
     }
 
-    fn chain(&self, r: &mut Renderer, e: &Effect) -> Result<Chain> {
+    fn chain(&self, r: &mut Renderer, e: &Effect, own: i64) -> Result<Chain> {
         if let Some((folder, _)) = e.file.rsplit_once('/') {
             r.files.also(folder);
         }
@@ -311,7 +311,9 @@ impl ImageLayer {
                 })
                 .collect();
             for m in material["passes"].as_array().into_iter().flatten() {
-                let stage = r.stage(m, e.passes.get(at), &bind, Some(Input::Previous), &self.engine(r), &names)?;
+                let mut stage = r.stage(m, e.passes.get(at), &bind, Some(Input::Previous), &self.engine(r), &names)?;
+                // An effect may ask for its own layer by name, which is what it has been given.
+                stage.slots.iter_mut().flatten().filter(|i| matches!(i, Input::Layer(id) if *id == own)).for_each(|i| *i = Input::Previous);
                 c.steps.push(Step::Draw { stage, to: named(&p["target"]), pass: at, square: json::boolean(&p["compose"]).unwrap_or(false) });
             }
         }
@@ -812,7 +814,7 @@ impl ImageLayer {
         if size != self.size {
             self.size = size;
             self.drop_cache(r);
-            self.effects = o.effects.iter().map(|e| self.chain(r, e).ok()).collect();
+            self.effects = o.effects.iter().map(|e| self.chain(r, e, o.id).ok()).collect();
         }
         let mut v = corners(size[0], size[1], self.offset, [1.0; 2]).to_vec();
         v.extend_from_within(..);

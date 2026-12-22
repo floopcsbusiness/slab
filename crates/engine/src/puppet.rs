@@ -151,7 +151,13 @@ impl Puppet {
 
     fn pose(&mut self, dt: f32) {
         let mut pose = self.bind.clone();
-        for l in self.layers.iter().filter(|l| l.visible && l.blend != 0.0) {
+        let shown = || self.layers.iter().filter(|l| l.visible && l.blend != 0.0);
+        // The first animation says how the parts lie, even when it is blended in only a little.
+        if let Some(l) = shown().next() {
+            let tracks = &self.mdl.animations[l.animation].tracks;
+            pose.iter_mut().zip(tracks).filter_map(|(p, t)| Some((p, t.first()?))).for_each(|(p, k)| *p = k.clone());
+        }
+        for l in shown() {
             let a = &self.mdl.animations[l.animation];
             let mode = match a.mode {
                 Mode::Loop => Play::Loop,
@@ -159,11 +165,12 @@ impl Puppet {
                 Mode::Single => Play::Single,
             };
             let at = mode.fold(l.frame, a.length as f32);
-            for (i, (p, track)) in pose.iter_mut().zip(&a.tracks).enumerate().filter(|(_, (_, t))| !t.is_empty()) {
+            for (p, track) in pose.iter_mut().zip(&a.tracks).filter(|(_, t)| !t.is_empty()) {
                 let k = (at as usize).min(track.len() - 1);
                 let key = mix(&track[k], &track[(k + 1).min(track.len() - 1)], at.fract());
                 if l.additive {
-                    let b = &self.bind[i];
+                    // Only the movement since the first frame counts.
+                    let b = &track[0];
                     p.pos = add(p.pos, scale(sub(key.pos, b.pos), l.blend));
                     p.angles = add(p.angles, scale(sub(key.angles, b.angles), l.blend));
                     for c in 0..3 {
