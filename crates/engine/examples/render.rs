@@ -37,7 +37,7 @@ fn one(gpu: &Rc<Gpu>, dir: &Path, out: &Path, secs: f32) -> engine::Result<Strin
     let files = Rc::new(Source::open(&p.content, &[assets])?);
     let user: HashMap<String, Val> = p.properties.iter().filter_map(|(k, v)| Some((k.clone(), Val::from_json(&v["value"])?))).collect();
     let t0 = Instant::now();
-    let (w, h) = (1296, 759);
+    let (w, h) = (1280, 720);
     let mut world = World::load(files.clone(), "scene.json", user)?;
     world.screen = [w as f32, h as f32];
     let hdr = world.general.flag("hdr", false);

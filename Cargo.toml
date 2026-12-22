@@ -23,3 +23,10 @@ lto = "thin"
 codegen-units = 4
 strip = "debuginfo"
 panic = "unwind"
+
+# Release speed with quick rebuilds, for the comparison tools.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
