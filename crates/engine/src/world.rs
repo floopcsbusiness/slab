@@ -289,6 +289,8 @@ pub struct World {
     pub opens: Vec<String>,
     /// A script or shader listens to audio.
     pub listens: bool,
+    /// How fast everything runs; 1 is normal.
+    pub pace: f32,
     pub screensaver: bool,
     free: Vec<usize>,
     defaults: HashMap<(String, usize), Rc<BTreeMap<String, Val>>>,
@@ -359,6 +361,7 @@ impl World {
             storage: Storage::default(),
             opens: Vec::new(),
             listens: false,
+            pace: 1.0,
             screensaver: false,
             free: Vec::new(),
             defaults: HashMap::new(),
@@ -742,16 +745,20 @@ impl World {
         self.objects[i].size
     }
 
-    /// The file behind the first texture of an image layer.
-    pub fn picture(&self, i: usize) -> Option<Vec<u8>> {
+    /// The name of the first texture of an image layer.
+    pub fn picture_name(&self, i: usize) -> Option<String> {
         let o = self.objects.get(i)?;
-        let given = o.materials[0].textures.first().cloned().flatten();
-        let name = given.or_else(|| {
+        let given = o.materials.first()?.textures.first().cloned().flatten();
+        given.or_else(|| {
             let model = self.files.json(o.json["image"].as_str()?).ok()?;
             let material = self.files.json(model["material"].as_str()?).ok()?;
             material["passes"][0]["textures"][0].as_str().map(str::to_owned)
-        })?;
-        self.files.read(&format!("materials/{name}.tex"))
+        })
+    }
+
+    /// The file behind the first texture of an image layer.
+    pub fn picture(&self, i: usize) -> Option<Vec<u8>> {
+        self.files.read(&format!("materials/{}.tex", self.picture_name(i)?))
     }
 
     /// Where the middle of a layer's picture is, relative to its position.
@@ -932,7 +939,7 @@ impl World {
         match what {
             "sheet" => return Some(1.0).filter(|_| frames > 0),
             "video" => return Some(1.0).filter(|_| p.video == Some(true)),
-            "playing" => return yes(if counted { p.active.get() } else { p.playing }),
+            "playing" => return yes(if counted || p.video == Some(true) { p.active.get() } else { p.playing }),
             "time" => return Some(p.time.get()),
             "duration" => return Some(p.length.get()),
             "frames" => return Some(frames as f64),

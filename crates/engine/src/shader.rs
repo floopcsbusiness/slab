@@ -642,7 +642,7 @@ pub struct Cache {
 }
 
 impl Cache {
-    fn compile(&self, hlsl: &str, target: PCSTR) -> Result<Vec<u8>> {
+    pub fn compile(&self, hlsl: &str, target: PCSTR) -> Result<Vec<u8>> {
         let hash = |seed: u8| {
             let mut h = std::hash::DefaultHasher::new();
             (seed, hlsl, unsafe { target.as_bytes() }).hash(&mut h);

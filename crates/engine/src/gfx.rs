@@ -1,5 +1,6 @@
 //! Thin Direct3D 11 layer: device, textures, render targets and cached state objects.
 use formats::Result;
+use crate::video::{From, Video};
 use formats::tex::{self, Format, Tex};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -58,6 +59,7 @@ pub struct Texture {
     pub mips: u32,
     /// Sprite sheet animation, if any.
     pub sheet: Option<Sheet>,
+    pub video: Option<Video>,
     pub bytes: usize,
 }
 
@@ -118,18 +120,12 @@ impl Gpu {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let (mut dev, mut ctx) = (None, None);
             let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-            let hw = D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                flags,
-                Some(&[D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut dev),
-                None,
-                Some(&mut ctx),
-            );
-            if hw.is_err() {
+            // Cards without a video decoder still draw everything else.
+            let hw = [flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, flags].into_iter().any(|flags| {
+                let level = Some(&[D3D_FEATURE_LEVEL_11_0][..]);
+                D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, level, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx)).is_ok()
+            });
+            if !hw {
                 dx!(
                     "no Direct3D 11 device",
                     D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))
@@ -471,6 +467,14 @@ impl Gpu {
     /// Loads a wallpaper texture file.
     pub fn load_tex(&self, data: &[u8]) -> Result<Texture> {
         let t = Tex::parse(data)?;
+        if t.video {
+            let [w, h] = [0, 1].map(|i| if t.image[i] > 0 { t.image[i] } else { t.texture[i] } as u32);
+            let bytes = t.images.first().and_then(|m| m.first()).ok_or("texture has no video")?.bytes()?;
+            let video = Video::open(self, From::Memory(&bytes), false)?.sized(self, w, h)?;
+            let srv = video.target().ok_or("texture has no video")?.srv.clone();
+            let (w, h) = (w as f32, h as f32);
+            return Ok(Texture { srv, size: [w, h, w, h], sampling: Sampling { clamp: true, ..Default::default() }, format: Format::Rgba8, channels: 0, mips: 1, sheet: None, video: Some(video), bytes: 0 });
+        }
         let mut pages = Vec::new();
         let mut mips = 1;
         for image in &t.images {
@@ -515,6 +519,7 @@ impl Gpu {
             channels: (t.flags >> tex::CHANNELS_SHIFT & 15) as u8,
             mips,
             bytes: 0,
+            video: None,
             sheet: (!t.frames.is_empty()).then(|| Sheet { pages, frames: t.frames.clone(), frame_size: t.frame_size, duration }),
             srv: first.0,
         })
@@ -532,13 +537,14 @@ impl Gpu {
             channels: 0,
             mips: 32 - w.max(h).leading_zeros(),
             sheet: None,
+            video: None,
             bytes: 0,
         })
     }
 
     pub fn solid(&self, rgba: [u8; 4]) -> Result<Texture> {
         let srv = self.texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, &[(&rgba, 4)])?;
-        Ok(Texture { srv, size: [1.0; 4], sampling: Sampling::default(), format: Format::Rgba8, channels: 0, mips: 1, sheet: None, bytes: 4 })
+        Ok(Texture { srv, size: [1.0; 4], sampling: Sampling::default(), format: Format::Rgba8, channels: 0, mips: 1, sheet: None, video: None, bytes: 4 })
     }
 }
 

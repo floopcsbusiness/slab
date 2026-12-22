@@ -45,11 +45,14 @@ fn one(gpu: &Rc<Gpu>, dir: &Path, out: &Path, secs: f32) -> engine::Result<Strin
     for _ in 0..(secs / dt) as usize {
         scene.step(dt, Input { pointer: [0.5; 2], ..Default::default() }, Spectrum::default());
         scene.draw()?;
+        if scene.renderer.films() {
+            std::thread::sleep(std::time::Duration::from_secs_f32(dt));
+        }
     }
     let problems = scene.problems();
     if std::env::var("SHOW").is_ok() {
         for o in &scene.world.borrow().objects {
-            println!("{:?} {} shown {} at {:?} scale {:?} alpha {} size {:?}", o.kind, o.name, o.shown, o.world.translation(), o.scale, o.alpha, o.size);
+            println!("{:?} {} shown {} at {:?} scale {:?} alpha {} size {:?} {}", o.kind, o.name, o.shown, o.world.translation(), o.scale, o.alpha, o.size, o.props.text("text").chars().take(40).collect::<String>().escape_debug());
         }
     }
     let px = scene.renderer.read_frame()?;

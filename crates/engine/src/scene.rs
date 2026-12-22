@@ -53,7 +53,9 @@ impl Scene {
             }
         }
         list.sort_keys();
-        let user = list.iter().filter_map(|(k, v)| Some((k.clone(), Val::from_json(&v["value"])?))).collect();
+        // Headings in the list of options may carry a leftover value.
+        let real = |v: &Value| !matches!(v["type"].as_str(), Some("text" | "group"));
+        let user = list.iter().filter(|(_, v)| real(v)).filter_map(|(k, v)| Some((k.clone(), Val::from_json(&v["value"])?))).collect();
         let mut world = World::load(files.clone(), &project.file, user)?;
         world.screen = options.size.map(|v| v as f32);
         (world.storage, world.screensaver) = (options.storage, options.screensaver);

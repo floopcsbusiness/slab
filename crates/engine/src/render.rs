@@ -109,6 +109,15 @@ pub struct Renderer {
     picked: HashMap<String, Option<Rc<Texture>>>,
     bloom: Option<Bloom>,
     drawn: Vec<usize>,
+    films: Vec<Film>,
+}
+
+/// A video and the layers that show it.
+struct Film {
+    texture: Rc<Texture>,
+    layers: Vec<usize>,
+    /// Scripted starts and jumps that were already carried out, and how often it had ended by then.
+    done: (u32, u32, u32),
 }
 
 /// Everything passes need to know about the frame being drawn.
@@ -151,6 +160,7 @@ impl Renderer {
             picked: HashMap::new(),
             bloom: None,
             drawn: Vec::new(),
+            films: Vec::new(),
             gpu,
         })
     }
@@ -349,6 +359,14 @@ impl Renderer {
             Kind::Model => crate::model::Model::build(self, world, i).map(|l| Layer::Model(Box::new(l))),
             _ => Ok(Layer::Nothing),
         };
+        if o.kind == Kind::Image
+            && let Some(t) = world.picture_name(i).and_then(|n| self.textures.get(&n).cloned().flatten()).filter(|t| t.video.is_some())
+        {
+            match self.films.iter_mut().find(|f| Rc::ptr_eq(&f.texture, &t)) {
+                Some(f) => f.layers.push(i),
+                None => self.films.push(Film { texture: t, layers: vec![i], done: (o.play.plays, o.play.jumps, 0) }),
+            }
+        }
         match built {
             Ok(l) => self.layers[i] = l,
             Err(e) => self.problem(format!("{}: {e}", if o.name.is_empty() { "layer" } else { &o.name })),
@@ -383,6 +401,55 @@ impl Renderer {
         }
     }
 
+    /// Runs the videos on visible layers the way scripts ask for, and tells scripts how far they are.
+    fn roll(&mut self, world: &World) {
+        for f in &mut self.films {
+            let Some(v) = &f.texture.video else { continue };
+            let shown = f.layers.iter().filter_map(|i| world.objects.get(*i)).filter(|o| o.alive);
+            let Some(o) = shown.max_by_key(|o| o.shown) else {
+                v.play(false);
+                continue;
+            };
+            let p = &o.play;
+            v.set_looping(p.looping);
+            v.set_rate((p.rate * world.pace) as f64);
+            if f.done.1 != p.jumps {
+                v.seek(p.time.get());
+            } else {
+                p.time.set(v.time());
+            }
+            if f.done.0 != p.plays && p.playing {
+                v.replay();
+            }
+            v.play(o.shown && p.playing && p.rate * world.pace > 0.0);
+            p.length.set(v.length());
+            if v.ends() != f.done.2 {
+                p.ends.set(p.ends.get() + 1);
+                p.active.set(p.looping);
+            }
+            f.done = (p.plays, p.jumps, v.ends());
+            match v.update(&self.gpu) {
+                Ok(new) => self.changed |= new,
+                Err(e) => {
+                    let e = format!("{}: {e}", o.name);
+                    if !self.problems.contains(&e) {
+                        self.problems.push(e);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether anything runs on real time instead of the time steps it is given.
+    pub fn films(&self) -> bool {
+        !self.films.is_empty()
+    }
+
+    /// Stops videos until the next frame is drawn.
+    pub fn hold(&self) {
+        self.films.iter().filter_map(|f| f.texture.video.as_ref()).for_each(|v| v.play(false));
+    }
+
     /// Whether the last frame used the levels of what the computer plays.
     pub fn hears(&self) -> bool {
         self.now.frame.spectrum.used.get()
@@ -393,6 +460,7 @@ impl Renderer {
         self.frame_no += 1;
         self.gpu.tick();
         self.changed = false;
+        self.roll(world);
         let view = self.view(world);
         self.now = Rc::new(Now { frame: self.frame(world, &view, spectrum), view });
         let now = self.now.clone();

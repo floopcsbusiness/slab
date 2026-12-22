@@ -68,6 +68,7 @@ dependencies = [
  "skrifa",
  "symphonia",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

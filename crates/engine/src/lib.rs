@@ -1,6 +1,7 @@
 pub mod gfx;
 pub mod image;
 pub mod lighting;
+pub mod look;
 pub mod math;
 pub mod model;
 pub mod noise;
@@ -10,11 +11,13 @@ pub mod puppet;
 pub mod render;
 pub mod scene;
 pub mod sound;
+pub mod stage;
 pub mod capture;
 pub mod script;
 pub mod shader;
 pub mod text;
 pub mod value;
+pub mod video;
 pub mod world;
 
 pub use formats::Result;
