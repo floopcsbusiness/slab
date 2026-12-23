@@ -19,7 +19,7 @@ mod smooth;
 mod start;
 mod steam;
 mod switcher;
-mod themes;
+pub mod themes;
 mod update;
 mod web;
 mod workshop;
@@ -428,13 +428,10 @@ impl App {
     fn playback(&mut self, ui: &mut Ui) {
         let dark = self.dark();
         // It would change nothing that can be seen while a theme is being made.
-        // Terminal is only dark.
-        if self.look() != Look::Terminal {
-            if ui.add_enabled_ui(self.trying().is_none(), |ui| theme_switch(ui, dark)).inner.clicked() {
-                self.set.general.theme = if dark { "light" } else { "dark" }.into();
-            }
-            ui.add_space(6.0);
+        if ui.add_enabled_ui(self.trying().is_none(), |ui| theme_switch(ui, dark)).inner.clicked() {
+            self.set.general.theme = if dark { "light" } else { "dark" }.into();
         }
+        ui.add_space(6.0);
         let s = &self.link.state;
         let (paused, stopped) = (s.paused, s.stopped);
         let list = self.area().or(Some(settings::ALL.into())).and_then(|a| self.set.screens.get(&a)).is_some_and(|s| !s.playlist.is_empty());

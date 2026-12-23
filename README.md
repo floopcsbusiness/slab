@@ -30,7 +30,7 @@ It installs for your user only and needs no administrator. To remove it, use the
 - Pauses, mutes or stops when a game or a maximized window is in front, on battery, or when the screen is off
 - Quick switcher on `Ctrl+Alt+S`, and a search box on `Ctrl+Alt+F`
 - Editor for scenes
-- Four styles (Slab, Rail, Cover, Terminal), Rail with its own colors for background, cards and accent, Cover with the colors of your wallpaper, ten themes and a maker for your own
+- Four styles (Slab, Rail, Cover, Terminal), each with ten themes and a maker for your own; Cover can also take the colors of your wallpaper
 - Screensaver, tray icon and hotkeys
 
 The window is a separate program from the player, so closing it frees its memory. On first start SLAB copies your current wallpaper, options and playlists from Wallpaper Engine and never changes its settings.

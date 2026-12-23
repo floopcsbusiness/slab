@@ -3,12 +3,27 @@ use super::installed::kind_of;
 use super::kit::*;
 use super::library::{self, Entry, Job};
 use super::look::{self, Look};
-use super::themes::readable;
+use super::themes::{Three, ends, readable, word};
 use super::*;
 
 /// The picture behind the window. So little is enough because it is blurred, and the graphics card makes it large.
 const W: usize = 64;
 const H: usize = 36;
+
+/// What to make of the wallpaper.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Wish {
+    pub dark: bool,
+    /// The colours come from here instead, and the wallpaper only shines through.
+    pub theme: Option<Three>,
+    pub accent: Option<Color32>,
+}
+
+impl Wish {
+    const fn plain(dark: bool) -> Self {
+        Self { dark, theme: None, accent: None }
+    }
+}
 
 #[derive(Default)]
 pub struct State {
@@ -17,7 +32,9 @@ pub struct State {
     file: Option<PathBuf>,
     /// The same, small.
     seen: Option<Vec<Color32>>,
-    now: Option<(Palette, TextureHandle, bool)>,
+    now: Option<(Palette, TextureHandle, Wish)>,
+    /// What the wallpaper alone gives for dark and light, to choose from in the settings.
+    pub auto: Option<[Palette; 2]>,
     /// What was there before, while the new one comes in.
     before: Option<TextureHandle>,
 }
@@ -99,33 +116,40 @@ fn full(c: Color32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// The colours that go with a picture, and what it looks like behind the window. Words can be read on all of it, whatever the picture is.
-fn made(seen: &[Color32], dark: bool) -> (Palette, Vec<Color32>) {
-    let (far, near, least, most) = if dark { (Color32::WHITE, Color32::BLACK, 12.0, 0.62) } else { (Color32::BLACK, Color32::WHITE, 14.0, 0.45) };
-    let quiet = |c: Color32| (0..=40).map(|i| mix(near, if dark { c } else { full(c) }, most * (1.0 - i as f32 / 40.0))).find(|c| contrast(*c, far) >= least).unwrap_or(near);
+/// The colours that go with a picture, and what it looks like behind the window. Words can be read on all of it, whatever the picture and the wish are.
+fn made(seen: &[Color32], wish: &Wish) -> (Palette, Vec<Color32>) {
+    let dark = wish.dark;
+    let base = wish.theme.map_or(if dark { Color32::BLACK } else { Color32::WHITE }, |t| t[0]);
+    let (far, near) = ends(base);
+    let words = wish.theme.map_or(far, |t| word(t[1], base));
+    let (least, most) = match (wish.theme, dark) {
+        (None, true) => (12.0, 0.62),
+        (None, false) => (14.0, 0.45),
+        // Close to the colour of the theme.
+        (Some(_), _) => ((contrast(words, base) * 0.7).clamp(4.5, 12.0), 0.2),
+    };
+    let quiet = |c: Color32| (0..=40).map(|i| mix(base, if dark { c } else { full(c) }, most * (1.0 - i as f32 / 40.0))).find(|c| contrast(*c, words) >= least).unwrap_or(base);
     let back: Vec<Color32> = blurred(seen.to_vec()).into_iter().map(quiet).collect();
     let paper = mean(back.iter().copied());
     let surface = quiet(mix(paper, Color32::WHITE, if dark { 0.05 } else { 0.5 }));
-    let ink = mix(far, paper, 0.04);
-    let key = ink.gamma_multiply(0.1);
+    let ink = if wish.theme.is_some() { words } else { mix(far, paper, 0.04) };
     // Another pixel can be the hardest to read on once a button lies on it.
-    let worst = |c: Color32| back.iter().chain([&paper, &surface]).map(|b| over(*b, c)).min_by(|a, b| contrast(*a, far).total_cmp(&contrast(*b, far))).unwrap_or(paper);
+    let worst = |c: Color32| back.iter().chain([&paper, &surface]).map(|b| over(*b, c)).min_by(|a, b| contrast(*a, ink).total_cmp(&contrast(*b, ink))).unwrap_or(paper);
+    let fits = |c: &Color32| contrast(worst(*c), ink) >= 4.5;
     let own = worst(Color32::TRANSPARENT);
-    let accent = readable(vivid(seen).map_or(mix(far, paper, 0.2), |c| if dark { full(c) } else { c }), far, &[own], 4.5);
-    let tint = accent.gamma_multiply(0.18);
+    let auto = || readable(vivid(seen).map_or(mix(far, paper, 0.2), |c| if dark { full(c) } else { c }), far, &[own], 4.5);
+    let accent = wish.accent.or(wish.theme.map(|t| t[2])).unwrap_or_else(auto);
+    let key = [ink, near].map(|c| c.gamma_multiply(0.1)).into_iter().find(fits).unwrap_or(Color32::TRANSPARENT);
+    let tint = [0.18, 0.12, 0.06].map(|t| accent.gamma_multiply(t)).into_iter().find(fits).unwrap_or(Color32::TRANSPARENT);
     let all = [own, worst(key), worst(tint)];
     let on = if contrast(Color32::WHITE, accent) >= 4.5 { Color32::WHITE } else { Color32::BLACK };
     let p = Palette { paper, surface, ink, soft: readable(mix(ink, paper, 0.28), far, &all, 4.5), accent, deep: readable(accent, far, &all, 4.5), on, key, tint, side: paper };
     (p, back)
 }
 
-pub fn standard(dark: bool) -> Palette {
-    made(&plain_picture(), dark).0
-}
-
 impl State {
-    pub fn colors(&self, dark: bool) -> Palette {
-        self.now.as_ref().filter(|n| n.2 == dark).map_or_else(|| standard(dark), |n| n.0)
+    pub fn colors(&self, wish: &Wish) -> Palette {
+        self.now.as_ref().filter(|n| n.2 == *wish).map_or_else(|| made(&plain_picture(), wish).0, |n| n.0)
     }
 }
 
@@ -143,7 +167,7 @@ impl App {
             self.cover = Default::default();
             return;
         }
-        let (dark, playing) = (self.dark(), self.playing());
+        let (wish, playing) = (self.wish(), self.playing());
         let c = &mut self.cover;
         let first = c.line.is_none();
         if first && !self.page.small() {
@@ -153,11 +177,11 @@ impl App {
         let (tell, told) = c.line.get_or_insert_with(channel);
         let file = playing.and_then(|e| e.p.preview.clone());
         // Until the library is there, nothing is known about the wallpaper.
-        let mut new = c.now.as_ref().is_none_or(|n| n.2 != dark);
+        let mut new = c.now.as_ref().is_none_or(|n| n.2 != wish);
         if self.library.ready && (file != c.file || c.seen.is_none() && file.is_none()) {
             c.file = file.clone();
             match file {
-                None => (c.seen, new) = (Some(plain_picture()), true),
+                None => (c.seen, c.auto, new) = (Some(plain_picture()), None, true),
                 Some(f) => {
                     let (tell, ctx) = (tell.clone(), ctx.clone());
                     std::thread::spawn(move || {
@@ -169,12 +193,13 @@ impl App {
             }
         }
         while let Ok(s) = told.try_recv() {
-            (c.seen, new) = (Some(s), true);
+            (c.seen, c.auto, new) = (Some(s), None, true);
         }
         if let Some(seen) = c.seen.as_ref().filter(|_| new) {
-            let (p, back) = made(seen, dark);
+            let (p, back) = made(seen, &wish);
+            c.auto.get_or_insert_with(|| [true, false].map(|d| made(seen, &Wish::plain(d)).0));
             let t = ctx.load_texture("backdrop", ColorImage::new([W, H], back), TextureOptions::LINEAR);
-            c.before = c.now.replace((p, t, dark)).map(|n| n.1);
+            c.before = c.now.replace((p, t, wish)).map(|n| n.1);
             kick(ctx, Id::unique("backdrop"), 0.0, 1.0, 0.6);
         }
     }
@@ -267,7 +292,7 @@ mod tests {
     /// Words have to be readable on every pixel, also on buttons and on what is chosen there.
     fn check(seen: &[Color32], what: &str) {
         for dark in [true, false] {
-            let (p, back) = made(seen, dark);
+            let (p, back) = made(seen, &Wish::plain(dark));
             assert_eq!(is_dark(p.paper), dark, "{what}");
             for b in back.into_iter().chain([p.paper, p.surface]) {
                 for b in [b, over(b, p.key), over(b, p.tint)] {
@@ -288,6 +313,24 @@ mod tests {
             // Half of it in the opposite colour, so that there are light and dark parts.
             let other = Color32::from_rgb(255 - c.r(), 255 - c.g(), 255 - c.b());
             check(&(0..W * H).map(|n| if n % W < W / 2 { c } else { other }).collect::<Vec<_>>(), &format!("{c:?} and {other:?}"));
+        }
+    }
+
+    #[test]
+    fn cover_can_be_read_with_any_theme() {
+        let steps = [0u8, 64, 118, 128, 190, 255];
+        let some: Vec<Color32> = (0..216).map(|i| Color32::from_rgb(steps[i / 36], steps[i / 6 % 6], steps[i % 6])).collect();
+        for (i, paper) in some.iter().enumerate() {
+            let pick = |k: usize| some[(i * 31 + k) % some.len()];
+            let theme = [*paper, pick(5), pick(97)];
+            let seen: Vec<_> = (0..W * H).map(|n| if n % W < W / 2 { pick(41) } else { pick(150) }).collect();
+            let (p, back) = made(&seen, &Wish { dark: is_dark(*paper), theme: Some(theme), accent: None });
+            for b in back.into_iter().chain([p.paper, p.surface]) {
+                for b in [b, over(b, p.key), over(b, p.tint)] {
+                    assert!([p.ink, p.soft, p.deep].iter().all(|c| contrast(*c, b) >= 4.45), "{theme:?} {b:?}");
+                }
+            }
+            assert!(p.accent == theme[2] && contrast(p.on, p.accent) >= 4.5);
         }
     }
 

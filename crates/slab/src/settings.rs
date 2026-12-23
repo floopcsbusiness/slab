@@ -109,18 +109,38 @@ impl Default for General {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Colors {
+    /// What is on in the standard style. In the file it stands next to the others, because there was only this one at first.
+    #[serde(flatten)]
+    pub slab: Wear,
+    pub rail: Wear,
+    pub cover: Wear,
+    pub terminal: Wear,
+    /// rail, cover or terminal; empty for the standard style.
+    pub style: String,
+    /// From before 1.8.0, when Terminal had the accent of Slab and was only dark, and Rail had these.
+    #[serde(default = "yes")]
+    pub together: bool,
+    #[serde(skip_serializing)]
+    pub rail_dark: Tones,
+    #[serde(skip_serializing)]
+    pub rail_light: Tones,
+    /// The ones the user made.
+    pub themes: Vec<Theme>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What is chosen in one style.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wear {
     /// Names of the themes for dark and light; empty for the standard ones.
     pub dark: String,
     pub light: String,
     /// Replaces the accent of every theme. Empty to leave them alone.
     pub accent: String,
-    /// rail, cover or terminal; empty for the standard style.
-    pub style: String,
-    /// The colours of the Rail style, which has its own for dark and light.
-    pub rail_dark: Tones,
-    pub rail_light: Tones,
-    /// The ones the user made.
-    pub themes: Vec<Theme>,
 }
 
 /// Colours are written as `#RRGGBB`. All others follow from these three.
@@ -418,11 +438,35 @@ impl Settings {
         self
     }
 
+    /// Every style has its own colours since 1.8.0. Whatever was there before looks the same afterwards.
+    fn apart(mut self) -> Self {
+        let c = &mut self.colors;
+        if !std::mem::take(&mut c.together) {
+            return self;
+        }
+        c.terminal.accent = c.slab.accent.clone();
+        if c.style == "terminal" {
+            self.general.theme = "dark".into();
+        }
+        for (old, dark, name) in [(std::mem::take(&mut c.rail_dark), true, "Rail dark"), (std::mem::take(&mut c.rail_light), false, "Rail light")] {
+            if old == Tones::default() {
+                continue;
+            }
+            let mut theme = crate::ui::themes::from_tones(&old, dark, name);
+            while c.themes.iter().any(|t| t.name == theme.name) {
+                theme.name.push('+');
+            }
+            *(if dark { &mut c.rail.dark } else { &mut c.rail.light }) = theme.name.clone();
+            c.themes.push(theme);
+        }
+        self
+    }
+
     /// `None` when there are none yet. A damaged file is kept aside instead of being overwritten.
     pub fn load() -> Option<Self> {
         let bytes = std::fs::read(file()).ok()?;
         match serde_json::from_slice(&bytes) {
-            Ok(s) => Some(Self::with_search(s).without_minimal()),
+            Ok(s) => Some(Self::with_search(s).without_minimal().apart()),
             Err(_) => {
                 let _ = std::fs::copy(file(), file().with_extension("damaged.json"));
                 // Keeps every part that is still readable.
@@ -435,7 +479,7 @@ impl Settings {
                         good = trial;
                     }
                 }
-                serde_json::from_value(good).ok().map(|s: Self| s.with_search().without_minimal())
+                serde_json::from_value(good).ok().map(|s: Self| s.with_search().without_minimal().apart())
             }
         }
     }
@@ -672,6 +716,21 @@ mod tests {
         assert_eq!(keys(&Settings::first()), ["Ctrl+Alt+S", "Ctrl+Alt+F"]);
         let taken = Settings { hotkeys: vec![Hotkey { keys: "Ctrl+Alt+F".into(), what: Action::Mute }], ..Default::default() };
         assert_eq!(taken.with_search().hotkeys.len(), 1);
+    }
+
+    #[test]
+    fn every_style_gets_its_own_colours() {
+        let old = r##"{ "general": { "theme": "light" }, "colors": { "dark": "Midnight", "accent": "#112233", "style": "terminal", "rail_dark": { "accent": "#00FF84" }, "themes": [{ "name": "Rail dark" }] } }"##;
+        let s = serde_json::from_str::<Settings>(old).unwrap().apart();
+        let c = &s.colors;
+        assert_eq!((c.slab.dark.as_str(), c.slab.accent.as_str(), c.terminal.accent.as_str(), s.general.theme.as_str()), ("Midnight", "#112233", "#112233", "dark"));
+        assert_eq!((c.rail.dark.as_str(), c.rail.light.as_str(), c.themes.len()), ("Rail dark+", "", 2));
+        assert_eq!((c.themes[1].paper.as_str(), c.themes[1].accent.as_str()), ("#15181C", "#00FF84"));
+        // Only once, and new settings have nothing to change.
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["colors"]["dark"], "Midnight");
+        assert_eq!(serde_json::from_value::<Settings>(v).unwrap().apart(), s);
+        assert_eq!(Settings::default().apart(), Settings::default());
     }
 
     #[test]

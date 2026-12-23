@@ -198,7 +198,7 @@ pub fn meter(p: &Painter, r: Rect, lit: std::ops::RangeInclusive<f32>, color: Co
 
 /// Faint lines across the whole window, as on an old screen. Not for a window that one can see through.
 pub fn scanlines(shapes: &mut Vec<ClippedShape>, screen: Rect) {
-    let dark = Color32::from_black_alpha(60);
+    let dark = Color32::from_black_alpha(if super::kit::is_dark(pal().paper) { 60 } else { 14 });
     shapes.extend((0..(screen.height() / 3.0) as usize).map(|i| {
         let y = screen.min.y + i as f32 * 3.0;
         ClippedShape { clip_rect: screen, shape: Shape::rect_filled(Rect::from_x_y_ranges(screen.x_range(), y..=y + 1.0), 0.0, dark), transform_after_tessellation: Default::default() }

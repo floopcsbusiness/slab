@@ -334,9 +334,8 @@ impl App {
             let style = &mut self.set.colors.style;
             line(ui, "Style", |ui| segments(ui, "style", style, &[(String::new(), "Slab"), ("rail".to_owned(), "Rail"), ("cover".to_owned(), "Cover"), ("terminal".to_owned(), "Terminal")], 11.5));
         }
-        let terminal = self.look() == super::look::Look::Terminal;
         let g = &mut self.set.general;
-        if self.options.making.is_none() && !terminal {
+        if self.options.making.is_none() {
             line(ui, "Colors", |ui| segments(ui, "theme", &mut g.theme, &[("dark".to_owned(), "Dark"), ("light".to_owned(), "Light"), ("system".to_owned(), "Like Windows")], 11.5));
         }
         self.theme_options(ui);

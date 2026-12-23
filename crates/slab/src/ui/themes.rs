@@ -2,7 +2,10 @@
 use super::kit::*;
 use super::look::Look;
 use super::*;
-use crate::settings::{Colors, Theme, Tones};
+use crate::settings::{Colors, Theme, Tones, Wear};
+
+/// Background, text and accent. All other colours follow from these.
+pub type Three = [Color32; 3];
 
 /// Name, background, text and accent. The first of each kind is the standard one.
 const BUILT: [(&str, u32, u32, u32); 10] = [
@@ -66,18 +69,23 @@ fn palette(paper: Color32, ink: Color32, accent: Color32) -> Palette {
 /// Background, bars and cards, and accent of the Rail style, for dark and light.
 const RAIL: [[u32; 3]; 2] = [[0x15181C, 0x25282E, 0x1FD470], [0xECEDEF, 0xFFFFFF, 0x0AA85C]];
 
-/// The Rail style in the user's colours. Whatever they are, words can be read on everything they are on.
-fn rail(t: &Tones, dark: bool) -> Palette {
-    let [paper, surface, accent] = RAIL[!dark as usize].map(hex);
-    let own = parse(&t.paper);
-    let paper = own.unwrap_or(paper);
-    let (far, near) = if is_dark(paper) { (Color32::WHITE, Color32::BLACK) } else { (Color32::BLACK, Color32::WHITE) };
-    let accent = parse(&t.accent).unwrap_or(accent);
-    let ink = readable(mix(far, paper, 0.05), far, &[paper], 4.5);
+/// The lightest and the darkest there is, or the other way round: where words go to stand out, and where the background goes.
+pub fn ends(paper: Color32) -> (Color32, Color32) {
+    if is_dark(paper) { (Color32::WHITE, Color32::BLACK) } else { (Color32::BLACK, Color32::WHITE) }
+}
+
+/// The colour of words, moved until they can be read. Never on the wrong side of a middling background.
+pub fn word(ink: Color32, paper: Color32) -> Color32 {
+    let (far, near) = ends(paper);
+    readable(if contrast(ink, near) < contrast(paper, near) { far } else { ink }, far, &[paper], 4.5)
+}
+
+/// The Rail style in any colours. Whatever they are, words can be read on everything they are on.
+fn rail([paper, ink, accent]: Three) -> Palette {
+    let ((far, near), ink) = (ends(paper), word(ink, paper));
     let fits = |c: Color32| contrast(ink, c) >= 4.5;
     let key = |s: Color32| Some(mix(s, ink, 0.08)).filter(|c| fits(*c)).unwrap_or(mix(s, near, 0.08));
-    // Cards that go with a background of the user's, until they choose those too.
-    let wish = parse(&t.surface).unwrap_or(if own.is_some() { mix(paper, Color32::WHITE, if is_dark(paper) { 0.07 } else { 0.7 }) } else { surface });
+    let wish = RAIL.iter().find(|r| hex(r[0]) == paper).map_or_else(|| mix(paper, Color32::WHITE, if is_dark(paper) { 0.07 } else { 0.7 }), |r| hex(r[1]));
     // There is one colour for words, so cards on the other side of it come closer to the page.
     let surface = (0..=20).map(|i| mix(wish, paper, i as f32 / 20.0)).find(|s| fits(*s) && fits(key(*s))).unwrap_or(paper);
     let wash = |on: Color32, most: f32| (0..=8).map(|i| mix(on, accent, most * (1.0 - i as f32 / 8.0))).find(|c| fits(*c)).unwrap_or(on);
@@ -87,44 +95,80 @@ fn rail(t: &Tones, dark: bool) -> Palette {
     Palette { paper, surface, ink, soft: readable(mix(ink, paper, 0.3), far, &all, 4.5), accent, deep: readable(accent, far, &all, 4.5), on, key, tint, side }
 }
 
-fn tones(c: &Colors, dark: bool) -> &Tones {
-    if dark { &c.rail_dark } else { &c.rail_light }
-}
-
-/// Anything unreadable in the file becomes the standard colour.
-fn read(t: &Theme) -> Palette {
-    let paper = parse(&t.paper).unwrap_or(DARK.paper);
-    let k = standard(is_dark(paper));
-    palette(paper, parse(&t.ink).unwrap_or(k.ink), parse(&t.accent).unwrap_or(k.accent))
-}
-
-fn standard(dark: bool) -> Palette {
-    if dark { DARK } else { LIGHT }
-}
-
-fn all(c: &Colors) -> impl Iterator<Item = (&str, Palette)> {
-    BUILT.iter().map(|b| (b.0, palette(hex(b.1), hex(b.2), hex(b.3)))).chain(c.themes.iter().map(|t| (t.name.as_str(), read(t))))
-}
-
-/// The theme for dark or light, by name. The standard one when the chosen one is gone or has changed sides.
-fn chosen(c: &Colors, dark: bool) -> (&str, Palette) {
-    let name = if dark { &c.dark } else { &c.light };
-    all(c).find(|(n, p)| n == name && is_dark(p.paper) == dark).unwrap_or((if dark { "Coal" } else { "Paper" }, standard(dark)))
-}
-
-/// The colours a style brings along, if it does.
-fn styled(look: Look, dark: bool) -> Option<Palette> {
+/// The colours a style starts with. Those of Cover come from the wallpaper, so these only stand in for them.
+fn stock(look: Look, dark: bool) -> Three {
     match look {
-        Look::Slab => None,
-        Look::Rail => Some(rail(&Tones::default(), dark)),
-        Look::Cover => Some(cover::standard(dark)),
-        Look::Terminal => Some(palette(hex(0x050805), hex(0x63F28A), hex(0x63F28A))),
+        Look::Slab => {
+            let p = if dark { DARK } else { LIGHT };
+            [p.paper, p.ink, p.accent]
+        }
+        Look::Rail => {
+            let [paper, _, accent] = RAIL[!dark as usize].map(hex);
+            [paper, mix(ends(paper).0, paper, 0.05), accent]
+        }
+        Look::Cover => if dark { [0x1A1730, 0xF5F5F7, 0xA98BFF] } else { [0xEFEAF7, 0x15131C, 0x5A3DB0] }.map(hex),
+        Look::Terminal => if dark { [0x050805, 0x63F28A, 0x63F28A] } else { [0xEDF4E8, 0x0F4A26, 0x0F6B34] }.map(hex),
     }
 }
 
+/// What a style makes of three colours. Cover also needs the wallpaper, and does it itself.
+fn dressed(look: Look, t: Three) -> Palette {
+    if look == Look::Rail { rail(t) } else { palette(t[0], t[1], t[2]) }
+}
+
+/// Anything unreadable in the file becomes the standard colour.
+fn read(t: &Theme) -> Three {
+    let paper = parse(&t.paper).unwrap_or(DARK.paper);
+    let [_, ink, accent] = stock(Look::Slab, is_dark(paper));
+    [paper, parse(&t.ink).unwrap_or(ink), parse(&t.accent).unwrap_or(accent)]
+}
+
+fn theme(name: String, [paper, ink, accent]: Three) -> Theme {
+    Theme { name, paper: written(paper), ink: written(ink), accent: written(accent) }
+}
+
+/// What someone had chosen for Rail before it had themes. The cards follow from the background now.
+pub fn from_tones(t: &Tones, dark: bool, name: &str) -> Theme {
+    let [paper, ink, accent] = stock(Look::Rail, dark);
+    let own = parse(&t.paper);
+    theme(name.into(), [own.unwrap_or(paper), own.map_or(ink, |p| mix(ends(p).0, p, 0.05)), parse(&t.accent).unwrap_or(accent)])
+}
+
+fn wear(c: &Colors, look: Look) -> &Wear {
+    match look {
+        Look::Slab => &c.slab,
+        Look::Rail => &c.rail,
+        Look::Cover => &c.cover,
+        Look::Terminal => &c.terminal,
+    }
+}
+
+fn wear_mut(c: &mut Colors, look: Look) -> &mut Wear {
+    match look {
+        Look::Slab => &mut c.slab,
+        Look::Rail => &mut c.rail,
+        Look::Cover => &mut c.cover,
+        Look::Terminal => &mut c.terminal,
+    }
+}
+
+/// All themes of a style: its own two, which have no name, then the ones that come along, then the user's. The first two of Slab are among the ones that come along.
+fn all(c: &Colors, look: Look) -> impl Iterator<Item = (&str, Three)> {
+    let first = [true, false].into_iter().filter(move |_| look != Look::Slab).map(move |d| ("", stock(look, d)));
+    first.chain(BUILT.iter().map(|b| (b.0, [b.1, b.2, b.3].map(hex)))).chain(c.themes.iter().map(|t| (t.name.as_str(), read(t))))
+}
+
+/// The theme for dark or light, by name. The standard one when the chosen one is gone or has changed sides.
+fn chosen(c: &Colors, look: Look, dark: bool) -> (&str, Three) {
+    let w = wear(c, look);
+    let name = if dark { &w.dark } else { &w.light };
+    let first = if look != Look::Slab { "" } else if dark { "Coal" } else { "Paper" };
+    all(c, look).find(|(n, t)| n == name && is_dark(t[0]) == dark).unwrap_or((first, stock(look, dark)))
+}
+
 /// The same with the user's accent, if there is one.
-fn tinted(p: Palette, c: &Colors) -> Palette {
-    parse(&c.accent).map_or(p, |a| palette(p.paper, p.ink, a))
+fn tinted([paper, ink, accent]: Three, w: &Wear) -> Three {
+    [paper, ink, parse(&w.accent).unwrap_or(accent)]
 }
 
 /// What is wrong with a choice of colours.
@@ -175,28 +219,33 @@ impl App {
     }
 
     pub fn colors(&self) -> Palette {
-        if let Some(m) = self.trying() {
-            return read(&m.theme);
+        if self.look() == Look::Cover {
+            return self.cover.colors(&self.wish());
         }
         let c = &self.set.colors;
-        if self.look() == Look::Rail {
-            return rail(tones(c, self.dark()), self.dark());
+        dressed(self.look(), self.trying().map_or_else(|| tinted(chosen(c, self.look(), self.dark()).1, wear(c, self.look())), |m| read(&m.theme)))
+    }
+
+    /// What Cover should make of the wallpaper.
+    pub fn wish(&self) -> cover::Wish {
+        if let Some(m) = self.trying() {
+            let t = read(&m.theme);
+            return cover::Wish { dark: is_dark(t[0]), theme: Some(t), accent: None };
         }
-        if self.look() == Look::Cover {
-            return self.cover.colors(self.dark());
-        }
-        tinted(styled(self.look(), self.dark()).unwrap_or_else(|| chosen(c, self.dark()).1), c)
+        let (c, dark) = (&self.set.colors, self.dark());
+        let (name, t) = chosen(c, Look::Cover, dark);
+        cover::Wish { dark, theme: (!name.is_empty()).then_some(t), accent: parse(&c.cover.accent) }
     }
 
     /// Everything that makes up the look, by name. An accent color that is only being chosen is not a new look.
     pub fn worn(&self) -> (Look, bool, String) {
-        let name = if self.look() == Look::Slab { chosen(&self.set.colors, self.dark()).0 } else { "" };
-        (self.look(), self.look() == Look::Terminal || self.dark(), name.to_owned())
+        (self.look(), self.dark(), chosen(&self.set.colors, self.look(), self.dark()).0.to_owned())
     }
 
     fn wear(&mut self, name: String, dark: bool) {
-        let c = &mut self.set.colors;
-        *(if dark { &mut c.dark } else { &mut c.light }) = name;
+        let look = self.look();
+        let w = wear_mut(&mut self.set.colors, look);
+        *(if dark { &mut w.dark } else { &mut w.light }) = name;
         let word = if dark { "dark" } else { "light" };
         if self.set.general.theme != "system" {
             self.set.general.theme = word.into();
@@ -209,16 +258,9 @@ impl App {
         if self.options.making.is_some() {
             return self.theme_maker(ui);
         }
-        let now = self.colors();
-        if self.look() == Look::Rail {
-            return self.rail_options(ui, &now);
-        }
-        if self.look() == Look::Cover {
-            text(ui, "The colors come from the wallpaper on your desktop.", 12.0, now.soft);
-            return;
-        }
+        let (now, look) = (self.colors(), self.look());
         options::line(ui, "Accent color", |ui| {
-            let c = &mut self.set.colors;
+            let c = wear_mut(&mut self.set.colors, look);
             let mut v = written(now.accent);
             if picked(ui, &mut v, "Accent color") {
                 c.accent = v;
@@ -230,29 +272,33 @@ impl App {
         if let Some(w) = weak(&now) {
             text(ui, w, 12.0, now.deep);
         }
-        if self.look() != Look::Slab {
-            return;
-        }
-        let (mut wear, mut change) = (None, None);
+        let (mut put_on, mut change) = (None, None);
         for (dark, words) in [(true, "Dark themes"), (false, "Light themes")] {
             label(ui, words);
             let c = &self.set.colors;
-            let on = chosen(c, dark).0;
+            let on = chosen(c, look, dark).0;
+            let first_own = all(c, look).count() - c.themes.len();
             let wide = ((ui.available_width() - 48.0) / 5.0).max(120.0).floor();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                for (i, (name, p)) in all(c).enumerate().filter(|(_, (_, p))| is_dark(p.paper) == dark) {
-                    let own = i >= BUILT.len();
-                    let (pick, pencil) = tile(ui, i, name, &tinted(p, c), on == name, own, wide);
+                for (i, (name, t)) in all(c, look).enumerate().filter(|(_, (_, t))| is_dark(t[0]) == dark) {
+                    let own = i >= first_own;
+                    let words = if !name.is_empty() { name } else if look == Look::Cover { "Wallpaper" } else { "Standard" };
+                    let w = wear(c, look);
+                    let p = match self.cover.auto {
+                        Some(auto) if look == Look::Cover && name.is_empty() => Palette { accent: parse(&w.accent).unwrap_or(auto[!dark as usize].accent), ..auto[!dark as usize] },
+                        _ => dressed(look, tinted(t, w)),
+                    };
+                    let (pick, pencil) = tile(ui, i, words, &p, on == name, own, wide);
                     if pencil {
-                        change = Some(i - BUILT.len());
+                        change = Some(i - first_own);
                     } else if pick {
-                        wear = Some((name.to_owned(), dark));
+                        put_on = Some((name.to_owned(), dark));
                     }
                 }
             });
         }
-        if let Some((name, dark)) = wear {
+        if let Some((name, dark)) = put_on {
             self.wear(name, dark);
         }
         if let Some(theme) = change.map(|i| self.set.colors.themes[i].clone()) {
@@ -260,46 +306,22 @@ impl App {
         }
         if ui.add(Push::new("Make your own").with(PLUS).small()).clicked() {
             let name = (1..).map(|i| if i == 1 { "My theme".to_owned() } else { format!("My theme {i}") }).find(|n| self.free(n, None)).unwrap_or_default();
-            self.options.making = Some(Making { theme: Theme { name, paper: written(now.paper), ink: written(now.ink), accent: written(now.accent) }, was: None });
-        }
-    }
-
-    /// The three colours of the Rail style, one set for dark and one for light.
-    fn rail_options(&mut self, ui: &mut Ui, now: &Palette) {
-        let dark = self.dark();
-        let c = &mut self.set.colors;
-        let t = if dark { &mut c.rail_dark } else { &mut c.rail_light };
-        let wish = parse(&t.surface);
-        for (words, value, shown) in [("Background", &mut t.paper, now.paper), ("Bars and cards", &mut t.surface, wish.unwrap_or(now.surface)), ("Accent color", &mut t.accent, now.accent)] {
-            options::line(ui, words, |ui| {
-                let mut v = written(shown);
-                if picked(ui, &mut v, words) {
-                    *value = v;
-                }
-            });
-        }
-        if *t != Tones::default() && ui.add(Push::new("Back to the standard colors").with(UNDO).small()).clicked() {
-            *t = Tones::default();
-        }
-        text(ui, if dark { "These are for dark. Light has its own three." } else { "These are for light. Dark has its own three." }, 12.0, now.soft);
-        if wish.is_some_and(|w| w != now.surface) {
-            text(ui, "The bars and cards are shown closer to the background, so that the text can be read on both.", 12.0, now.deep);
-        }
-        if let Some(w) = weak(now) {
-            text(ui, w, 12.0, now.deep);
+            // The page of Cover has the wallpaper in it.
+            let [paper, ink, _] = self.wish().theme.filter(|_| look == Look::Cover).unwrap_or([now.paper, now.ink, now.accent]);
+            self.options.making = Some(Making { theme: theme(name, [paper, ink, now.accent]), was: None });
         }
     }
 
     /// No other theme has this name.
     fn free(&self, name: &str, was: Option<&str>) -> bool {
-        all(&self.set.colors).all(|(n, _)| Some(n) == was || n.to_lowercase() != name.to_lowercase())
+        all(&self.set.colors, Look::Slab).all(|(n, _)| Some(n) == was || n.to_lowercase() != name.to_lowercase())
     }
 
     fn theme_maker(&mut self, ui: &mut Ui) {
         let Some(m) = &mut self.options.making else { return };
         let (mut save, mut cancel, mut delete) = (false, false, None);
         let p = pal();
-        Frame::new().fill(p.surface).stroke(Stroke::new(2.0, p.ink)).inner_margin(18.0).show(ui, |ui| {
+        Frame::new().fill(p.surface).stroke(look::edge()).corner_radius(if soft() { look::ROUND } else { 0.0 }).inner_margin(18.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 14.0;
             text(ui, "This window shows the colors while you choose them.", 12.0, p.soft);
@@ -310,8 +332,9 @@ impl App {
                     labelled(ui, words, |ui| picked(ui, v, words));
                 }
             });
-            let now = read(&m.theme);
-            text(ui, if is_dark(now.paper) { "This is a dark theme." } else { "This is a light theme." }, 12.0, p.soft);
+            let [paper, ink, accent] = read(&m.theme);
+            let now = palette(paper, ink, accent);
+            text(ui, if is_dark(paper) { "This is a dark theme." } else { "This is a light theme." }, 12.0, p.soft);
             if let Some(w) = weak(&now) {
                 text(ui, w, 12.0, p.deep);
             }
@@ -352,14 +375,15 @@ impl App {
         if !self.free(&theme.name, was.as_deref()) {
             return self.say(format!("There already is a theme called {}", theme.name), true);
         }
-        let (name, dark) = (theme.name.clone(), is_dark(read(&theme).paper));
+        let (name, dark) = (theme.name.clone(), is_dark(read(&theme)[0]));
+        let look = self.look();
         let c = &mut self.set.colors;
         match c.themes.iter_mut().find(|t| Some(&t.name) == was.as_ref()) {
             Some(t) => *t = theme,
             None => c.themes.push(theme),
         }
         // Otherwise it would not look the way it did while it was made.
-        c.accent.clear();
+        wear_mut(c, look).accent.clear();
         self.options.making = None;
         self.wear(name, dark);
     }
@@ -375,7 +399,7 @@ fn tile(ui: &mut Ui, i: usize, name: &str, t: &Palette, on: bool, own: bool, wid
     let (face, up) = lift(ui, rect, &r, 3.0);
     let k = follow(ui.ctx(), id.with("on"), on as u8 as f32, 0.2, LIFT);
     let paint = ui.painter();
-    paint.rect_filled(face, 0.0, t.paper);
+    paint.rect_filled(face, look::corner(face), t.paper);
     let block = Rect::from_min_size(face.min + vec2(14.0, 14.0), Vec2::splat(16.0));
     paint.rect_filled(block.translate(Vec2::splat(4.0)), 0.0, t.accent);
     paint.rect_filled(block, 0.0, t.ink);
@@ -402,7 +426,7 @@ fn tile(ui: &mut Ui, i: usize, name: &str, t: &Palette, on: bool, own: bool, wid
 mod tests {
     use super::*;
 
-    fn theme(name: &str, paper: &str, ink: &str, accent: &str) -> Theme {
+    fn made(name: &str, paper: &str, ink: &str, accent: &str) -> Theme {
         Theme { name: name.into(), paper: paper.into(), ink: ink.into(), accent: accent.into() }
     }
 
@@ -425,13 +449,13 @@ mod tests {
     #[test]
     fn the_standard_themes_stay_as_they_were() {
         let c = Colors::default();
-        assert!(chosen(&c, true) == ("Coal", DARK) && chosen(&c, false) == ("Paper", LIGHT));
-        let built: Vec<_> = all(&c).collect();
+        assert!(chosen(&c, Look::Slab, true).0 == "Coal" && chosen(&c, Look::Slab, false).0 == "Paper");
+        let built: Vec<_> = all(&c, Look::Slab).map(|(n, t)| (n, dressed(Look::Slab, t))).collect();
         assert!(built[0] == ("Coal", DARK) && built[5] == ("Paper", LIGHT));
         // The first half is dark, the others light, and none has anything to complain about.
         assert!(built.iter().enumerate().all(|(i, (_, p))| is_dark(p.paper) == (i < 5) && weak(p).is_none()));
         // Another accent leaves the rest alone.
-        let blue = tinted(DARK, &Colors { accent: "#0000FF".into(), ..c });
+        let blue = dressed(Look::Slab, tinted(stock(Look::Slab, true), &Wear { accent: "#0000FF".into(), ..Default::default() }));
         assert!((blue.surface, blue.soft, blue.accent) == (DARK.surface, DARK.soft, hex(0x0000FF)));
     }
 
@@ -455,45 +479,47 @@ mod tests {
 
     #[test]
     fn styles_can_be_read() {
-        for (look, dark) in [(Look::Rail, true), (Look::Rail, false), (Look::Cover, true), (Look::Cover, false), (Look::Terminal, true)] {
-            let p = styled(look, dark).unwrap();
-            assert!(weak(&p).is_none() && contrast(p.on, p.accent) >= 4.0 && contrast(p.soft, p.surface) >= 4.5, "{look:?} {dark}");
+        for look in [Look::Rail, Look::Cover, Look::Terminal] {
+            for (name, t) in all(&Colors::default(), look) {
+                let p = dressed(look, t);
+                assert!(weak(&p).is_none() && contrast(p.on, p.accent) >= 4.0 && contrast(p.soft, p.surface) >= 4.5, "{look:?} {name} {t:?}");
+            }
+            assert!(is_dark(stock(look, true)[0]) && !is_dark(stock(look, false)[0]));
         }
     }
 
     #[test]
     fn rail_can_be_read_in_any_colours() {
         let steps = [0u32, 64, 118, 128, 190, 255];
-        let some: Vec<String> = steps.iter().flat_map(|r| steps.iter().map(move |g| (r, g))).flat_map(|(r, g)| steps.iter().map(move |b| written(hex(r << 16 | g << 8 | b)))).collect();
+        let some: Vec<Color32> = steps.iter().flat_map(|r| steps.iter().map(move |g| (r, g))).flat_map(|(r, g)| steps.iter().map(move |b| hex(r << 16 | g << 8 | b))).collect();
         for (i, paper) in some.iter().enumerate() {
             for (j, accent) in some.iter().enumerate().step_by(7) {
-                let t = Tones { paper: paper.clone(), surface: some[(i * 31 + j) % some.len()].clone(), accent: accent.clone() };
-                let p = rail(&t, true);
+                let p = rail([*paper, some[(i * 31 + j) % some.len()], *accent]);
                 for back in [p.paper, p.surface, p.key, p.tint, p.side] {
-                    assert!([p.ink, p.soft, p.deep].iter().all(|c| contrast(*c, back) >= 4.5), "{t:?}");
+                    assert!([p.ink, p.soft, p.deep].iter().all(|c| contrast(*c, back) >= 4.5), "{paper:?} {accent:?}");
                 }
                 assert!(contrast(p.on, p.accent) >= 4.0);
             }
         }
-        // The standard ones are taken as they are, and one colour of one's own leaves the others alone.
+        // The standard ones are taken as they are, also after a way through the settings.
         for (dark, [paper, surface, accent]) in [true, false].into_iter().zip(RAIL.map(|c| c.map(hex))) {
-            let p = rail(&Tones::default(), dark);
+            let p = rail(stock(Look::Rail, dark));
             assert!((p.paper, p.surface, p.accent) == (paper, surface, accent) && weak(&p).is_none());
-            let q = rail(&Tones { accent: "#8844FF".into(), paper: "nonsense".into(), ..Default::default() }, dark);
-            assert!((q.paper, q.surface, q.accent) == (paper, surface, hex(0x8844FF)));
+            assert!(rail(read(&from_tones(&Tones::default(), dark, ""))) == p);
         }
     }
 
     #[test]
     fn broken_themes_do_no_harm() {
-        let bad = theme("Bad", "nonsense", "", "#12");
-        assert!(read(&bad) == DARK);
-        let mut c = Colors { dark: "Mine".into(), light: "Gone".into(), themes: vec![bad, theme("Mine", "#102030", "#FFFFFF", "#FFCC00")], ..Default::default() };
-        assert_eq!((chosen(&c, true).0, chosen(&c, false).0), ("Mine", "Paper"));
+        let bad = made("Bad", "nonsense", "", "#12");
+        assert!(dressed(Look::Slab, read(&bad)) == DARK);
+        let mut c = Colors { slab: Wear { dark: "Mine".into(), light: "Gone".into(), accent: "no colour".into() }, themes: vec![bad, made("Mine", "#102030", "#FFFFFF", "#FFCC00")], ..Default::default() };
+        assert_eq!((chosen(&c, Look::Slab, true).0, chosen(&c, Look::Slab, false).0), ("Mine", "Paper"));
         // A theme that was made light is no longer the dark one.
         c.themes[1].paper = "#FFEEDD".into();
-        assert_eq!(chosen(&c, true).0, "Coal");
-        c.accent = "no colour".into();
-        assert!(tinted(DARK, &c) == DARK);
+        assert_eq!(chosen(&c, Look::Slab, true).0, "Coal");
+        // The other styles go their own way.
+        assert_eq!(chosen(&c, Look::Rail, true).0, "");
+        assert!(dressed(Look::Slab, tinted(stock(Look::Slab, true), &c.slab)) == DARK);
     }
 }

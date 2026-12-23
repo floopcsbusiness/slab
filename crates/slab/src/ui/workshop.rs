@@ -360,8 +360,9 @@ impl App {
     fn item_card(&mut self, ui: &mut Ui, id: Id, rect: Rect, i: &Rc<Item>, late: f32) {
         let p = pal();
         let have = self.have(i);
-        let t = Tile { id, rect, title: &i.title, late, on: have == Have::Yes, picked: self.workshop.pick.as_ref().is_some_and(|x| x.id == i.id), keys: false };
-        let (r, paint, image) = t.show(ui, |ctx, paint, image, over| self.web_picture(ctx, paint, id, image, &i.preview, over));
+        let picked = self.workshop.pick.as_ref().is_some_and(|x| x.id == i.id);
+        let t = Tile { id, rect, title: &i.title, late, on: have == Have::Yes, picked, keys: false };
+        let (r, paint, image) = t.show(ui, |ctx, paint, image, over| self.web_picture(ctx, paint, id, image, &i.preview, over || picked));
         if let Some(k) = KINDS.iter().chain(&[PRESET]).rev().find(|k| i.tags.iter().any(|t| t == *k)) {
             kind_tag(&paint, image, k);
         }
