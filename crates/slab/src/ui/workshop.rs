@@ -146,7 +146,7 @@ impl App {
                     // Searches again, because only Steam knows how it is now.
                     w.asked = None;
                     self.library.show_again();
-                    self.library.look(self.set.steam(), places(&self.set));
+                    self.library.look(places(&self.set));
                     self.say(why, true);
                 }
             }

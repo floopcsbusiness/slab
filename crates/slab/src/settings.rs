@@ -56,6 +56,8 @@ pub struct General {
     /// Steam's folder; empty to find it.
     pub steam: String,
     pub folders: Vec<String>,
+    /// Where the user keeps pictures to use as wallpapers; empty for the standard folder.
+    pub pictures: String,
     /// Lets wallpapers see what music is playing.
     pub media: bool,
     pub hide_icons: bool,
@@ -86,6 +88,7 @@ impl Default for General {
             look_seconds: 1.4,
             steam: String::new(),
             folders: Vec::new(),
+            pictures: String::new(),
             media: true,
             hide_icons: false,
             lock_screen: false,

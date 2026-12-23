@@ -756,6 +756,90 @@ pub fn decode_image(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     }
 }
 
+/// A picture file the right way up.
+pub struct Photo {
+    /// How large it is in the file.
+    pub own: [u32; 2],
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+    /// The file has it lying on its side or mirrored.
+    pub turned: bool,
+}
+
+/// Decodes a picture that may be huge and that a camera may have saved on its side.
+/// `scale` gets its size and says how much of that is needed; it is never made larger.
+pub fn decode_photo(data: &[u8], scale: impl FnOnce([u32; 2]) -> f32) -> Result<Photo> {
+    use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToUInt32WithDefault};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let wic: IWICImagingFactory = dx!("image codecs", CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER))?;
+        let stream = SHCreateMemStream(Some(data)).ok_or("out of memory")?;
+        let dec = dx!("unreadable image", wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand))?;
+        let frame = dx!("unreadable image", dec.GetFrame(0))?;
+        let (mut w, mut h) = (0, 0);
+        dx!("image size", frame.GetSize(&mut w, &mut h))?;
+        if w == 0 || h == 0 || w as u64 * h as u64 > 500_000_000 {
+            return Err(format!("unsupported image size {w}x{h}"));
+        }
+        let mut v = PROPVARIANT::default();
+        let way = frame.GetMetadataQueryReader().ok().filter(|m| m.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut v).is_ok()).map_or(1, |_| PropVariantToUInt32WithDefault(&v, 1));
+        let own = if (5..=8).contains(&way) { [h, w] } else { [w, h] };
+        let f = scale(own).min(16384.0 / w.max(h) as f32);
+        let smaller = |s: IWICBitmapSource| -> Result<IWICBitmapSource> {
+            if f >= 1.0 {
+                return Ok(s);
+            }
+            let c = dx!("image size", wic.CreateBitmapScaler())?;
+            let size = |v: u32| ((v as f32 * f).round() as u32).max(1);
+            dx!("image size", c.Initialize(&s, size(w), size(h), WICBitmapInterpolationModeFant))?;
+            Ok(c.into())
+        };
+        // The JPEG decoder is much faster when it may leave out detail itself. Others can have formats that cannot be scaled.
+        let jpeg = data.starts_with(&[0xFF, 0xD8]);
+        let colors = |s: IWICBitmapSource| -> Result<IWICBitmapSource> {
+            let c = dx!("image converter", wic.CreateFormatConverter())?;
+            dx!("image converter", c.Initialize(&s, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom))?;
+            Ok(c.into())
+        };
+        let source = if jpeg { frame.into() } else { colors(frame.into())? };
+        // Once more, because the scaler may hand out red and blue the other way round.
+        let source = colors(smaller(source)?)?;
+        dx!("image size", source.GetSize(&mut w, &mut h))?;
+        let mut px = vec![0u8; w as usize * h as usize * 4];
+        dx!("decode image", source.CopyPixels(std::ptr::null(), w * 4, &mut px))?;
+        let (w, h, rgba) = upright(w, h, px, way);
+        Ok(Photo { own, w, h, rgba, turned: (2..=8).contains(&way) })
+    }
+}
+
+/// Turns a picture the right way up. `way` is how EXIF numbers the eight ways to hold a camera.
+fn upright(w: u32, h: u32, px: Vec<u8>, way: u32) -> (u32, u32, Vec<u8>) {
+    let from = |x: u32, y: u32| match way {
+        2 => (w - 1 - x, y),
+        3 => (w - 1 - x, h - 1 - y),
+        4 => (x, h - 1 - y),
+        5 => (y, x),
+        6 => (y, h - 1 - x),
+        7 => (w - 1 - y, h - 1 - x),
+        _ => (w - 1 - y, x),
+    };
+    let (tw, th) = match way {
+        2..=4 => (w, h),
+        5..=8 => (h, w),
+        _ => return (w, h, px),
+    };
+    let old = px.as_chunks::<4>().0;
+    let mut out = Vec::with_capacity(px.len());
+    for y in 0..th {
+        for x in 0..tw {
+            let (sx, sy) = from(x, y);
+            out.extend_from_slice(&old[sy as usize * w as usize + sx as usize]);
+        }
+    }
+    (tw, th, out)
+}
+
 /// Makes a picture smaller until it fits, averaging what falls together.
 pub fn shrink(w: u32, h: u32, px: Vec<u8>, most: u32) -> (u32, u32, Vec<u8>) {
     let f = most as f32 / w.max(h) as f32;
@@ -843,7 +927,32 @@ pub fn decode_gif(data: &[u8], most: u32, frames: usize) -> Result<(u32, u32, Ve
 
 #[cfg(test)]
 mod tests {
-    use super::{shrink, used_size};
+    use super::{decode_photo, encode_png, shrink, upright, used_size};
+
+    /// The letter F in all the ways a camera can save it.
+    #[test]
+    fn cameras_on_their_side() {
+        let read = |s: &str| s.bytes().filter(|b| *b != b' ').flat_map(|b| [b; 4]).collect::<Vec<u8>>();
+        let f = read("## #. #.");
+        for (way, w, stored) in [(1, 2, "## #. #."), (2, 2, "## .# .#"), (3, 2, ".# .# ##"), (4, 2, "#. #. ##"), (5, 3, "### #.."), (6, 3, "#.. ###"), (7, 3, "..# ###"), (8, 3, "### ..#")] {
+            assert_eq!(upright(w, 6 / w, read(stored), way), (2, 3, f.clone()), "{way}");
+        }
+    }
+
+    #[test]
+    fn photos() {
+        // 24x16, red on the left half, and the note that it has to be turned to the right.
+        let p = decode_photo(include_bytes!("turned.jpg"), |_| 1.0).unwrap();
+        assert_eq!((p.own, p.w, p.h, p.turned), ([16, 24], 16, 24, true));
+        let red = |y: usize| p.rgba[(y * 16 + 8) * 4] > 200;
+        assert!(red(3) && !red(20));
+        let png = encode_png(400, 200, &[200, 100, 50, 255].repeat(400 * 200)).unwrap();
+        let p = decode_photo(&png, |[w, _]| 100.0 / w as f32).unwrap();
+        assert_eq!((p.own, p.w, p.h, p.rgba.len(), p.turned), ([400, 200], 100, 50, 100 * 50 * 4, false));
+        assert_eq!(p.rgba[..4], [200, 100, 50, 255]);
+        assert_eq!(decode_photo(&png, |_| 9.0).unwrap().w, 400);
+        assert!(decode_photo(&png[..60], |_| 1.0).is_err() && decode_photo(b"nothing", |_| 1.0).is_err());
+    }
 
     #[test]
     fn smaller() {

@@ -1,5 +1,5 @@
 //! Makes new wallpapers and adds things to them, in the format the original uses, so both programs can play them.
-use engine::gfx::{Gpu, decode_gif, decode_image, encode_png, shrink};
+use engine::gfx::{Gpu, decode_gif, decode_photo, encode_png, shrink};
 use engine::video::{From, Video};
 use formats::Result;
 use formats::json::{self, Value};
@@ -87,8 +87,9 @@ fn texture(bytes: &[u8]) -> Result<(Vec<u8>, [u32; 2])> {
             return Ok((tex::wrap(&files, [w, h], &times), [w, h]));
         }
     }
-    let (w, h, px) = decode_image(bytes)?;
-    let known = bytes.starts_with(&[0xFF, 0xD8]) || bytes.starts_with(b"\x89PNG");
+    let p = decode_photo(bytes, |_| 1.0)?;
+    let (w, h, px) = (p.w, p.h, p.rgba);
+    let known = !p.turned && bytes.starts_with(&[0xFF, 0xD8]) || bytes.starts_with(b"\x89PNG");
     if known && w.max(h) <= 8192 {
         return Ok((tex::wrap(&[bytes.to_vec()], [w, h], &[]), [w, h]));
     }
@@ -188,8 +189,8 @@ fn from_picture(file: &Path) -> Result<PathBuf> {
         let mut scene = empty_scene(size);
         add_layer(&mut scene, &title, picture_layer(&model, size, 1.0));
         write_json(&dir.join("scene.json"), &scene)?;
-        let (w, h, px) = decode_image(&std::fs::read(file).map_err(error(file))?)?;
-        preview(dir, w, h, px)?;
+        let p = decode_photo(&std::fs::read(file).map_err(error(file))?, |[w, h]| 512.0 / w.max(h) as f32)?;
+        preview(dir, p.w, p.h, p.rgba)?;
         project(dir, &title, "scene", "scene.json")
     })
 }

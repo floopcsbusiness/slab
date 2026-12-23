@@ -93,6 +93,8 @@ pub enum Chosen {
     Property(String, String),
     Steam,
     Folder,
+    /// The folder with the user's pictures.
+    Pictures,
     /// Something to make a new wallpaper from.
     Wallpaper,
     /// A picture or sound for the wallpaper being edited.
@@ -164,11 +166,12 @@ pub struct App {
 impl App {
     fn new(ctx: &Context, gpu: Rc<Gpu>, link: Link, window: HWND, page: Page) -> Self {
         let set = link.state.settings.clone().unwrap_or_default();
+        make_pictures(&set);
         let pick = link.state.shown.first().map(|s| s.folder.clone()).filter(|f| !f.is_empty());
         let mut on = BOOL(1);
         let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
         Self {
-            library: Library::new(ctx, set.steam(), places(&set)),
+            library: Library::new(ctx, places(&set)),
             pictures: Pictures::new(ctx),
             ctx: ctx.clone(),
             link,
@@ -246,18 +249,22 @@ impl App {
             Chosen::Property(folder, name) => _ = self.set.wallpapers.entry(folder).or_default().insert(name, text.replace('\\', "/").into()),
             Chosen::Steam if p.join("steamapps").is_dir() => {
                 self.set.general.steam = text;
-                self.library.look(self.set.steam(), places(&self.set));
+                self.library.look(places(&self.set));
             }
             Chosen::Steam => self.say("That folder has no steamapps folder in it", true),
             Chosen::Wallpaper => self.make_from(p),
             Chosen::Layer => self.add_file(&p),
             Chosen::Texture => self.set_texture(&p),
             Chosen::Preview => self.set_preview(&p),
+            Chosen::Pictures => {
+                self.set.general.pictures = if p == standard_pictures() { String::new() } else { text };
+                self.library.look(places(&self.set));
+            }
             Chosen::Folder => {
                 if !self.set.general.folders.contains(&text) {
                     self.set.general.folders.push(text);
                 }
-                self.library.look(self.set.steam(), places(&self.set));
+                self.library.look(places(&self.set));
             }
         }
     }
@@ -267,7 +274,7 @@ impl App {
             Sure::Recycle(p) => match recycle(&p) {
                 Ok(()) => {
                     self.pick = None;
-                    self.library.look(self.set.steam(), places(&self.set));
+                    self.library.look(places(&self.set));
                     self.say("Moved to the Recycle Bin", false);
                 }
                 Err(e) => self.say(e, true),
@@ -284,6 +291,7 @@ impl App {
                 let colors = settings::Colors { themes: std::mem::take(&mut self.set.colors.themes), ..Default::default() };
                 let new = Settings { screens: self.set.screens.clone(), layout: self.set.layout, colors, ..Default::default() };
                 self.set = Settings { general: settings::General { welcomed: true, search_key: true, ..Default::default() }, hotkeys: Settings::first().hotkeys, ..new };
+                self.library.look(places(&self.set));
                 self.say("Everything is back to how it was at first", false);
             }
         }
@@ -292,7 +300,13 @@ impl App {
     fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         dress(&ctx, self.colors(), self.set.general.motion && self.motion, self.look());
-        self.library.take();
+        for f in self.library.take() {
+            self.pictures.forget(&f);
+            let key = settings::key(&f);
+            if self.link.state.shown.iter().any(|s| s.folder == key) {
+                self.ask(Ask::Reload(key));
+            }
+        }
         self.pictures.take(&ctx);
         while let Ok((what, p)) = self.files.1.try_recv() {
             self.chosen(what, p);
@@ -462,9 +476,37 @@ impl App {
     }
 }
 
-/// Wallpapers that do not come from Steam.
-pub fn places(set: &Settings) -> Vec<PathBuf> {
-    std::iter::once(settings::home().join("wallpapers")).chain(set.general.folders.iter().map(PathBuf::from)).collect()
+/// Everywhere wallpapers can be.
+pub fn places(set: &Settings) -> library::Places {
+    let more = std::iter::once(settings::home().join("wallpapers")).chain(set.general.folders.iter().map(PathBuf::from)).collect();
+    library::Places { steam: set.steam(), more, pictures: pictures(set) }
+}
+
+/// Not the folder `SLAB`, where the screenshots go.
+fn standard_pictures() -> PathBuf {
+    crate::desk::pictures().join("SLAB Wallpapers")
+}
+
+/// The folder the user puts pictures in.
+pub fn pictures(set: &Settings) -> PathBuf {
+    match set.general.pictures.as_str() {
+        "" => standard_pictures(),
+        // `D:` alone would be whatever folder is current on that drive.
+        s if s.ends_with(':') => format!("{s}\\").into(),
+        s => s.into(),
+    }
+}
+
+/// Makes the standard folder for pictures. One the user chose is left alone: its drive may only be unplugged.
+pub fn make_pictures(set: &Settings) {
+    if set.general.pictures.is_empty() {
+        let _ = std::fs::create_dir_all(standard_pictures());
+    }
+}
+
+/// Opens the folder of a wallpaper, or the one a picture lies in.
+pub fn open_files(p: &formats::project::Project) {
+    open_outside(&if p.is_single() { &p.content } else { &p.dir }.to_string_lossy());
 }
 
 /// A block with a hard shadow next to the name. The block jumps when the pointer comes near.
@@ -521,7 +563,7 @@ pub fn workshop_page(id: &str) {
     }
 }
 
-/// Moves a folder to the Recycle Bin.
+/// Moves a folder or file to the Recycle Bin.
 fn recycle(p: &Path) -> Result<()> {
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::*;

@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-use windows::Win32::Storage::FileSystem::{FILE_NOTIFY_CHANGE_DIR_NAME, FindCloseChangeNotification, FindFirstChangeNotificationW};
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Storage::FileSystem::{
+    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+};
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
 use windows::core::HSTRING;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,27 @@ pub struct Entry {
     pub added: i64,
     /// Title, tags and number in small letters, to search in.
     pub words: String,
+    /// The folder in the user's folder of pictures it lies in, such as `Nature/Forest`. Empty for everything else.
+    pub shelf: String,
+    /// Tells whether a single picture is still the same: when it was changed, and its size.
+    stamp: Option<(SystemTime, u64)>,
+}
+
+impl Entry {
+    /// Whether it lies in this folder of pictures or further down.
+    pub fn is_in(&self, shelf: &str) -> bool {
+        self.shelf.strip_prefix(shelf).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    }
+}
+
+/// Where wallpapers are looked for.
+#[derive(Clone, Default)]
+pub struct Places {
+    pub steam: Option<PathBuf>,
+    /// Further folders with wallpapers in them.
+    pub more: Vec<PathBuf>,
+    /// The folder with the user's pictures.
+    pub pictures: PathBuf,
 }
 
 enum Found {
@@ -49,8 +72,7 @@ pub struct Library {
     /// Not shown any more, although Steam has not deleted their folders yet.
     gone: HashSet<String>,
     found: Receiver<Found>,
-    /// Steam's folder and further folders to look in.
-    places: Arc<Mutex<(Option<PathBuf>, Vec<PathBuf>)>>,
+    places: Arc<Mutex<Places>>,
     again: Event,
 }
 
@@ -59,9 +81,9 @@ struct Event(HANDLE);
 unsafe impl Send for Event {}
 
 impl Library {
-    pub fn new(ctx: &Context, steam: Option<PathBuf>, more: Vec<PathBuf>) -> Self {
+    pub fn new(ctx: &Context, places: Places) -> Self {
         let (tell, found) = channel();
-        let places = Arc::new(Mutex::new((steam, more)));
+        let places = Arc::new(Mutex::new(places));
         let again = Event(unsafe { CreateEventW(None, false, false, None) }.unwrap_or_default());
         let (p, ctx) = (places.clone(), ctx.clone());
         std::thread::spawn(move || work(&p, again, &tell, &ctx));
@@ -69,24 +91,29 @@ impl Library {
     }
 
     /// Looks again, perhaps in other places.
-    pub fn look(&self, steam: Option<PathBuf>, more: Vec<PathBuf>) {
+    pub fn look(&self, places: Places) {
         if let Ok(mut p) = self.places.lock() {
-            *p = (steam, more);
+            *p = places;
         }
         let _ = unsafe { SetEvent(self.again.0) };
     }
 
-    pub fn take(&mut self) {
+    /// Takes over what was found. Returns the pictures that are not what they were before.
+    pub fn take(&mut self) -> Vec<PathBuf> {
+        let mut changed = Vec::new();
         while let Ok(f) = self.found.try_recv() {
             self.version += 1;
             match f {
                 Found::All(all, bad) => {
+                    let old: HashMap<&str, _> = self.all.iter().map(|e| (e.key.as_str(), e.stamp)).collect();
+                    changed.extend(all.iter().filter(|e| old.get(e.key.as_str()).is_some_and(|s| *s != e.stamp)).map(|e| e.p.dir.clone()));
                     self.gone.retain(|k| all.iter().any(|e| e.key == *k));
                     (self.all, self.bad, self.ready) = (all.into_iter().filter(|e| !self.gone.contains(&e.key)).map(Rc::new).collect(), bad, true);
                 }
                 Found::Sizes(s) => self.sizes = s,
             }
         }
+        changed
     }
 
     pub fn get(&self, key: &str) -> Option<&Rc<Entry>> {
@@ -114,31 +141,59 @@ fn seconds(t: std::io::Result<std::time::SystemTime>) -> i64 {
 }
 
 fn size(dir: &Path) -> u64 {
+    if let Some(m) = std::fs::metadata(dir).ok().filter(|m| m.is_file()) {
+        return m.len();
+    }
     let part = |e: std::fs::DirEntry| e.metadata().map_or(0, |m| if m.is_dir() { size(&e.path()) } else { m.len() });
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(part).sum()
 }
 
-fn work(places: &Mutex<(Option<PathBuf>, Vec<PathBuf>)>, again: Event, tell: &Sender<Found>, ctx: &Context) {
+/// The folders between the folder of pictures and something in it.
+fn shelf(root: &Path, p: &Path) -> String {
+    let between = p.parent().and_then(|d| d.strip_prefix(root).ok()).unwrap_or(Path::new(""));
+    between.iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
+/// How often to look whether a folder has come back.
+const MISSING: u32 = 3000;
+
+fn work(places: &Mutex<Places>, again: Event, tell: &Sender<Found>, ctx: &Context) {
     loop {
-        let Ok((steam, more)) = places.lock().map(|p| p.clone()) else { return };
+        let Ok(Places { steam, more, pictures }) = places.lock().map(|p| p.clone()) else { return };
         let library = steam.map(|s| steam::Library::locate(&s));
         let mut roots = library.as_ref().map(|l| l.wallpaper_roots()).unwrap_or_default();
         roots.extend(more);
         // Watching begins before reading, so that nothing is missed in between.
         let mut wait = vec![again.0];
+        let changes = FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        let own = unsafe { FindFirstChangeNotificationW(&HSTRING::from(pictures.as_path()), true, changes) }.ok();
+        wait.extend(own);
         wait.extend(roots.iter().filter_map(|r| unsafe { FindFirstChangeNotificationW(&HSTRING::from(r.as_path()), false, FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()));
         wait.truncate(60);
         let updated = library.map(|l| l.updated()).unwrap_or_default();
-        let (good, bad) = project::scan(&roots);
+        let (mut good, mut bad) = project::scan(&roots);
+        // The folder of pictures may lie above or below one of the others.
+        let known: HashSet<PathBuf> = good.iter().map(|p| p.dir.clone()).chain(bad.iter().map(|b| b.0.clone())).collect();
+        let (more, worse) = project::scan_pictures(&pictures);
+        good.extend(more.into_iter().filter(|p| !known.contains(&p.dir)));
+        bad.extend(worse.into_iter().filter(|b| !known.contains(&b.0)));
         let entry = |p: Project| {
             let made = std::fs::metadata(&p.dir);
             let origin = if p.is_workshop() { Origin::Workshop } else if p.dir.parent().is_some_and(|d| d.ends_with("defaultprojects")) { Origin::Official } else { Origin::Own };
-            let changed = || seconds(std::fs::metadata(p.dir.join("project.json")).and_then(|m| m.modified()));
+            let stamp = made.as_ref().ok().filter(|_| p.is_single()).and_then(|m| Some((m.modified().ok()?, m.len())));
+            let created = seconds(made.and_then(|m| m.created()));
+            let changed = || match stamp {
+                // An old photo that has just been put here is new here.
+                Some((t, _)) => seconds(Ok(t)).max(created),
+                None => seconds(std::fs::metadata(p.dir.join("project.json")).and_then(|m| m.modified())),
+            };
             Entry {
                 key: crate::settings::key(&p.dir),
                 origin,
                 updated: updated.get(&p.id).copied().filter(|t| *t > 0).unwrap_or_else(changed),
-                added: seconds(made.and_then(|m| m.created())),
+                added: created,
+                shelf: shelf(&pictures, &p.dir),
+                stamp,
                 words: format!("{} {} {}", p.title, p.tags.join(" "), p.id).to_lowercase(),
                 p,
             }
@@ -151,10 +206,24 @@ fn work(places: &Mutex<(Option<PathBuf>, Vec<PathBuf>)>, again: Event, tell: &Se
         ctx.request_repaint();
         let _ = tell.send(Found::Sizes(dirs.into_iter().map(|(k, d)| (k, size(&d))).collect()));
         ctx.request_repaint();
-        let r = unsafe { WaitForMultipleObjects(&wait, false, INFINITE) };
-        if r != WAIT_OBJECT_0 {
+        let r = loop {
+            let r = unsafe { WaitForMultipleObjects(&wait, false, if own.is_some() { INFINITE } else { MISSING }) };
+            if r != WAIT_TIMEOUT || pictures.is_dir() {
+                break r;
+            }
+        };
+        if r != WAIT_OBJECT_0 && r != WAIT_TIMEOUT {
             // Several wallpapers often arrive together.
             std::thread::sleep(Duration::from_millis(1200));
+            // Many or large files take a while. They show up in between, but not one by one.
+            let until = Instant::now() + Duration::from_secs(5);
+            while let Some(h) = own.filter(|_| Instant::now() < until) {
+                let more = unsafe { FindNextChangeNotification(h).is_ok() && WaitForSingleObject(h, 0) == WAIT_OBJECT_0 };
+                if !more && unsafe { WaitForSingleObject(h, 600) } != WAIT_OBJECT_0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
         }
         wait[1..].iter().for_each(|h| _ = unsafe { FindCloseChangeNotification(*h) });
     }
@@ -244,7 +313,9 @@ impl Pictures {
 
     /// Reads a file again the next time, because it changed.
     pub fn forget(&mut self, file: &Path) {
-        self.have.retain(|j, _| !matches!(j, Job::Still(p) | Job::Film(p) if p == file));
+        let other = |j: &Job| !matches!(j, Job::Still(p) | Job::Film(p) if p == file);
+        self.have.retain(|j, _| other(j));
+        self.asked.retain(other);
     }
 
     /// The picture, or `None` while it is loading. A picture that cannot be read has no frames.
@@ -306,8 +377,8 @@ fn filled(p: &Painter, rect: Rect, tex: &TextureHandle, opacity: f32) {
 fn load(job: &Job) -> Option<Frames> {
     let image = |(w, h, px): (u32, u32, Vec<u8>)| ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
     let still = |b: &[u8]| {
-        let (w, h, px) = engine::gfx::decode_image(b).ok()?;
-        Some(vec![(image(engine::gfx::shrink(w, h, px, LARGEST)), 0)])
+        let p = engine::gfx::decode_photo(b, |[w, h]| LARGEST as f32 / w.max(h) as f32).ok()?;
+        Some(vec![(image((p.w, p.h, p.rgba)), 0)])
     };
     let film = |b: &[u8]| {
         let (w, h, frames) = engine::gfx::decode_gif(b, LARGEST, 120).ok()?;
@@ -343,6 +414,35 @@ fn frame(all: impl Iterator<Item = f32> + Clone, t: f64) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pictures come, change and go while the window is open, also when their folder was not there at first.
+    #[test]
+    fn watches_the_pictures() {
+        let root = std::env::temp_dir().join(format!("slab-watch-{}", std::process::id()));
+        let mut l = Library::new(&Context::default(), Places { pictures: root.clone(), ..Default::default() });
+        let mut until = |what: &str, good: &dyn Fn(&Library, &[PathBuf]) -> bool| {
+            let (t, mut changed) = (Instant::now(), Vec::new());
+            while { changed.extend(l.take()); !good(&l, &changed) } {
+                assert!(t.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("nothing yet", &|l, _| l.ready && l.all.is_empty());
+        let (a, b) = (root.join("a.png"), root.join("Nature/Forest/b.jpg"));
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        std::fs::write(&a, b"half").unwrap();
+        std::fs::write(&b, b"x").unwrap();
+        let find = |l: &Library, p: &Path| l.get(&crate::settings::key(p)).cloned();
+        until("both there", &|l, _| find(l, &a).is_some_and(|e| e.shelf.is_empty()) && find(l, &b).is_some_and(|e| e.is_in("Nature") && e.is_in("Nature/Forest") && !e.is_in("Nat") && !e.is_in("Nature/Forest/b")));
+        std::fs::write(&a, b"all of it").unwrap();
+        until("changed", &|_, c| c == [a.clone()]);
+        let c = root.join("c.png");
+        std::fs::rename(&a, &c).unwrap();
+        std::fs::remove_file(&b).unwrap();
+        until("renamed and gone", &|l, _| l.all.len() == 1 && find(l, &c).is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+        until("folder gone", &|l, _| l.all.is_empty());
+    }
 
     #[test]
     fn frames() {

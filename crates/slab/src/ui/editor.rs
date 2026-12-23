@@ -365,6 +365,10 @@ impl App {
     /// Opens a wallpaper for editing. Those that belong to Wallpaper Engine are copied first.
     pub fn edit(&mut self, dir: &Path) {
         self.page = Page::Editor;
+        if dir.is_file() {
+            // A picture becomes a scene of its own.
+            return self.make_from(dir.to_owned());
+        }
         if !Self::ours(dir) {
             let from = dir.to_owned();
             return self.make(move || make::copy(&from));
@@ -475,7 +479,7 @@ impl App {
             Ok(true) => {
                 let (dir, key) = (w.dir.clone(), settings::key(&w.dir));
                 self.pictures.forget(&dir.join("preview.png"));
-                self.library.look(self.set.steam(), places(&self.set));
+                self.library.look(places(&self.set));
                 if self.link.state.shown.iter().any(|s| s.folder == key) {
                     self.ask(Ask::Reload(key));
                 }
@@ -509,7 +513,7 @@ impl App {
             self.editor.busy = None;
             match r {
                 Ok(dir) => {
-                    self.library.look(self.set.steam(), places(&self.set));
+                    self.library.look(places(&self.set));
                     self.edit(&dir);
                 }
                 Err(e) => self.say(e, true),
@@ -611,7 +615,7 @@ impl App {
         match done {
             Some(true) => match make::from_address(url.trim()) {
                 Ok(d) => {
-                    self.library.look(self.set.steam(), places(&self.set));
+                    self.library.look(places(&self.set));
                     self.edit(&d);
                 }
                 Err(e) => {

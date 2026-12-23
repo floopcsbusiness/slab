@@ -7,6 +7,7 @@ Status: **built, version 1.5.0** (December 2026).
 ## What it does
 
 - Plays scenes, videos, web pages and presets, on every screen: separate, stretched or cloned.
+- PNG and JPEG files from a folder that is watched (`Pictures\SLAB Wallpapers`, or another one under Settings, Folders). A picture is a wallpaper whose key in the settings is the file instead of a folder; subfolders show up as folders in the library without being written to the settings. It is drawn once, and is only as large in memory as the screen needs it.
 - Library with search, tags, folders, sorting and favorites; settings for each wallpaper.
 - Workshop: browse, subscribe, unsubscribe.
 - Playlists with timer, order and 27 transitions.

@@ -36,7 +36,8 @@ unsafe extern "system" fn icons(h: windows::Win32::Foundation::HWND, out: window
     }
 }
 
-fn pictures() -> PathBuf {
+/// The user's own picture folder.
+pub fn pictures() -> PathBuf {
     if std::env::var_os("SLAB_HOME").is_some() {
         return crate::settings::home();
     }

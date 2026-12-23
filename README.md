@@ -24,6 +24,7 @@ It installs for your user only and needs no administrator. To remove it, use the
 ## What it does
 
 - Plays scenes, videos, web pages and presets on every screen: separate, stretched or cloned
+- Your own PNG and JPEG pictures: put them in `Pictures\SLAB Wallpapers`, or a folder you choose under Settings, Folders, and they are in the library. Folders in there become folders in the library
 - Library with search, tags, folders, favorites, and settings for each wallpaper
 - Playlists with a timer and 27 transitions
 - Pauses, mutes or stops when a game or a maximized window is in front, on battery, or when the screen is off

@@ -234,7 +234,7 @@ impl App {
                 self.in_window(e);
             }
             if Push::icon(FOLDER).named(ui, "Open its files").clicked() {
-                open_outside(&e.p.dir.to_string_lossy());
+                open_files(&e.p);
             }
             if e.origin == Origin::Workshop {
                 if Push::icon(LINK).named(ui, "Workshop page").clicked() {
@@ -249,8 +249,8 @@ impl App {
             }
             if e.origin == Origin::Own && Push::icon(TRASH).named(ui, "Delete").clicked() {
                 self.question = Some(Question {
-                    title: "Delete this wallpaper?".into(),
-                    text: format!("{} and its folder go to the Recycle Bin.", e.p.title),
+                    title: if e.p.is_single() { "Delete this picture?" } else { "Delete this wallpaper?" }.into(),
+                    text: if e.p.is_single() { format!("The file {} goes to the Recycle Bin.", e.p.dir.display()) } else { format!("{} and its folder go to the Recycle Bin.", e.p.title) },
                     yes: "Delete",
                     what: Sure::Recycle(e.p.dir.clone()),
                 });
@@ -307,12 +307,15 @@ impl App {
     }
 
     fn common(&mut self, ui: &mut Ui, e: &Entry) {
-        heading(ui, "Playback");
-        self.common_slider(ui, e, ("volume", "Volume", 100, 100.0));
-        if e.p.kind == Kind::Web {
-            return;
+        // A still picture has nothing to play.
+        if e.p.kind != Kind::Picture {
+            heading(ui, "Playback");
+            self.common_slider(ui, e, ("volume", "Volume", 100, 100.0));
+            if e.p.kind == Kind::Web {
+                return;
+            }
+            self.common_slider(ui, e, ("rate", "Speed", 100, 200.0));
         }
-        self.common_slider(ui, e, ("rate", "Speed", 100, 200.0));
         heading(ui, "Picture");
         let d = Value::from(0);
         let mut mode = json::num(&self.value(e, "alignment", &d)).unwrap_or(0.0) as i64;

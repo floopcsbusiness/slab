@@ -141,6 +141,9 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// How long a web page may load before it is shown as it is.
 const LOADING: Duration = Duration::from_secs(8);
 
+/// How often a still picture makes sure that the graphics driver has not lost it.
+const CHECK: Duration = Duration::from_secs(5);
+
 /// What a web page gets for its first picture.
 /// shortcut: a guess, ask the page when it has drawn if some still start black
 const PAINTING: Duration = Duration::from_millis(400);
@@ -203,8 +206,41 @@ enum Content {
     Video(Box<Video>),
     /// One page per output.
     Web(Vec<Web>),
+    /// A still picture. It is drawn once and then only when something about it changes.
+    Still(Still),
     /// What is left after a long pause: the picture and its size. Of web pages, what each output shows.
     Asleep(Vec<ID3D11ShaderResourceView>, [f32; 2]),
+}
+
+/// A picture file, no larger in memory than the screen needs it.
+struct Still {
+    srv: ID3D11ShaderResourceView,
+    own: [f32; 2],
+    /// How large it is in memory compared to the file.
+    scale: f32,
+}
+
+impl Still {
+    /// `scale` gets the picture's size and says how much of that is needed.
+    fn open(gpu: &Gpu, file: &Path, scale: impl FnOnce([f32; 2]) -> f32) -> Result<Self> {
+        let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut p = engine::gfx::decode_photo(&bytes, |own| scale(own.map(|v| v as f32)))?;
+        // Black shows through where the picture is see-through.
+        for c in p.rgba.as_chunks_mut::<4>().0.iter_mut().filter(|c| c[3] < 255) {
+            (0..3).for_each(|i| c[i] = (c[i] as u32 * c[3] as u32 / 255) as u8);
+        }
+        let upright = p.own.map(|v| v as f32);
+        Ok(Self { srv: gpu.rgba_mipped(p.w, p.h, &p.rgba)?, own: upright, scale: p.w as f32 / upright[0] })
+    }
+}
+
+/// How much of a picture's own size the screens show, at most all of it.
+fn needed(look: &Look, spots: &[Spot], own: [f32; 2]) -> f32 {
+    let one = |s: &Spot| {
+        let [_, _, w, h] = look.place(s.canvas.map(|v| v as f32), own);
+        (w / own[0]).max(h / own[1])
+    };
+    spots.iter().map(one).fold(0.0, f32::max).min(1.0)
 }
 
 /// One window and what it shows.
@@ -282,7 +318,7 @@ struct Player<'a> {
 }
 
 fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result<()> {
-    let web = setup.project.kind == Kind::Web;
+    let (web, still) = (setup.project.kind == Kind::Web, setup.project.kind == Kind::Picture);
     let _ = unsafe { CoInitializeEx(None, if web { COINIT_APARTMENTTHREADED } else { COINIT_MULTITHREADED }) };
     let mut p = Player::load(setup, report)?;
     // The first picture is ready before the window appears.
@@ -308,7 +344,7 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
                     if on && !running {
                         last = Instant::now();
                     }
-                    if on != running {
+                    if on != running && !still {
                         bed = Some(Instant::now() + PATIENCE).filter(|_| !on);
                     }
                     running = on;
@@ -321,7 +357,10 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
         if p.outputs.iter().any(|o| !o.window.alive()) {
             return Err("the desktop took the wallpaper with it".into());
         }
-        let active = running || p.leaving.is_some() || !p.shown && web || p.dirty;
+        if still && p.gpu.lost() {
+            return Err("the graphics driver restarted".into());
+        }
+        let active = running && !still || p.leaving.is_some() || !p.shown && web || p.dirty;
         if active {
             let now = Instant::now();
             if !p.rests(now - last) {
@@ -342,7 +381,7 @@ fn play(setup: &Setup, inbox: &Receiver<Order>, report: &dyn Fn(News)) -> Result
             // Orders may have come meanwhile.
             continue;
         }
-        let next = if active { Some(due) } else { bed };
+        let next = if active { Some(due) } else if still { Some(Instant::now() + CHECK) } else { bed };
         let wait = next.map_or(Duration::MAX, |t| t.saturating_duration_since(Instant::now()));
         sleep(timer, wait);
     }
@@ -416,6 +455,10 @@ impl<'a> Player<'a> {
                     Ok(w)
                 };
                 Content::Web(outputs.iter().map(open).collect::<Result<_>>()?)
+            }
+            Kind::Picture => {
+                let file = project.entry().ok_or("the picture is not there")?;
+                Content::Still(Still::open(&gpu, &file, |own| needed(&look, &setup.spots, own))?)
             }
             Kind::Application => return Err("programs as wallpapers are not supported".into()),
         };
@@ -501,11 +544,11 @@ impl<'a> Player<'a> {
                     w.set_volume(if i == 0 { volume } else { 0.0 });
                 }
             }
-            Content::Asleep(..) => {}
+            Content::Still(_) | Content::Asleep(..) => {}
         }
     }
 
-    /// Draws scenes at the size they appear on screen.
+    /// Draws scenes at the size they appear on screen, and has still pictures as large as that takes.
     fn fit(&mut self) -> Result<()> {
         if let Content::Scene(s) = &mut self.content {
             let own = s.world.borrow().ortho;
@@ -515,6 +558,17 @@ impl<'a> Player<'a> {
             });
             let [w, h] = sizes.max_by_key(|s| s[0] as u64 * s[1] as u64).unwrap_or([1, 1]);
             s.resize(w, h)?;
+        }
+        if let Content::Still(s) = &mut self.content
+            && needed(&self.look, &self.setup.spots, s.own) > s.scale * 1.01
+            && let Some(file) = self.setup.project.entry()
+        {
+            // All of it at once, because a slider may want more with every step.
+            match Still::open(&self.gpu, &file, |_| 1.0) {
+                // Nor again when it is as large as it can get.
+                Ok(new) => *s = Still { scale: 1.0, ..new },
+                Err(e) => (self.report)(News::Problem(e)),
+            }
         }
         Ok(())
     }
@@ -526,6 +580,7 @@ impl<'a> Player<'a> {
             Content::Scene(s) => s.world.borrow().ortho.unwrap_or(canvas),
             Content::Video(v) => v.target().map_or(canvas, |t| [t.w as f32, t.h as f32]),
             Content::Web(_) => canvas,
+            Content::Still(s) => s.own,
             Content::Asleep(_, own) => *own,
         };
         let [x, y, w, h] = self.look.place(canvas, own);
@@ -536,7 +591,7 @@ impl<'a> Player<'a> {
         self.setup.media
             && match &self.content {
                 Content::Scene(s) => s.wants_media(),
-                Content::Video(_) | Content::Asleep(..) => false,
+                Content::Video(_) | Content::Still(_) | Content::Asleep(..) => false,
                 Content::Web(pages) => pages.iter().any(Web::wants_media),
             }
     }
@@ -625,7 +680,7 @@ impl<'a> Player<'a> {
                 s.renderer.changed
             }
             Content::Video(v) => v.update(&self.gpu)?,
-            Content::Asleep(..) => false,
+            Content::Still(_) | Content::Asleep(..) => false,
             Content::Web(pages) => {
                 for w in pages.iter() {
                     w.step()?;
@@ -658,6 +713,9 @@ impl<'a> Player<'a> {
                     o.window.remove(&c.visual);
                 }
             }
+            if matches!(self.content, Content::Still(_)) {
+                self.gpu.trim();
+            }
         }
         self.gpu.tick();
         Ok(())
@@ -668,6 +726,7 @@ impl<'a> Player<'a> {
             Content::Scene(s) => Some(s.renderer.screen.main.srv.clone()),
             Content::Video(v) => v.target().map(|t| t.srv.clone()),
             Content::Web(_) => None,
+            Content::Still(s) => Some(s.srv.clone()),
             Content::Asleep(all, _) => all.first().cloned(),
         }
     }
@@ -728,7 +787,7 @@ impl<'a> Player<'a> {
                 match &mut self.content {
                     Content::Scene(s) => s.set_user(&changes),
                     Content::Web(pages) => pages.iter().for_each(|w| w.set_user(&changes)),
-                    Content::Video(_) | Content::Asleep(..) => {}
+                    Content::Video(_) | Content::Still(_) | Content::Asleep(..) => {}
                 }
                 self.look = look(&self.setup.project, &self.user);
                 self.fit()?;
@@ -771,7 +830,7 @@ impl<'a> Player<'a> {
                 }
                 pages.iter().for_each(|w| w.media(m.event, &data));
             }
-            Content::Video(_) | Content::Asleep(..) => {}
+            Content::Video(_) | Content::Still(_) | Content::Asleep(..) => {}
         }
         Ok(())
     }
@@ -787,7 +846,7 @@ impl<'a> Player<'a> {
             Content::Scene(_) => {}
             Content::Video(v) => v.play(!on),
             Content::Web(pages) => pages.iter().for_each(|w| w.pause(on, hidden)),
-            Content::Asleep(..) => {}
+            Content::Still(_) | Content::Asleep(..) => {}
         }
         if on {
             // Stops listening to the computer's sound.
@@ -859,27 +918,23 @@ impl<'a> Player<'a> {
     }
 }
 
-/// The folder a wallpaper lives in, given the folder itself or a file in it.
+/// The folder a wallpaper lives in, given the folder itself or a file in it. A picture on its own stands for itself.
 pub fn folder(path: &Path) -> PathBuf {
-    if path.is_dir() { path.into() } else { path.parent().unwrap_or(path).into() }
+    let single = path.is_file() && Kind::of_file(&path.to_string_lossy()) == Some(Kind::Picture) && !path.with_file_name("project.json").is_file();
+    if single || path.is_dir() { path.into() } else { path.parent().unwrap_or(path).into() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn sleep_keeps_the_picture() {
-        let dir = std::env::temp_dir().join(format!("slab-sleep-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("project.json"), r#"{"type":"scene","file":"scene.json","title":"t"}"#).unwrap();
-        std::fs::write(dir.join("scene.json"), r#"{"camera":{},"general":{"clearcolor":"0.2 0.6 1","orthogonalprojection":{"width":64,"height":36}},"objects":[]}"#).unwrap();
-        let setup = Setup {
+    fn setup(project: Project, dir: &Path, screen: [i32; 4]) -> Setup {
+        Setup {
             id: 1,
-            project: Project::load(&dir).unwrap(),
-            assets: dir.clone(),
+            project,
+            assets: dir.into(),
             place: Place::Framed,
-            spots: vec![Spot::whole([0, 0, 64, 36])],
+            spots: vec![Spot::whole(screen)],
             user: Map::new(),
             fps: 30.0,
             volume: 0.0,
@@ -888,7 +943,39 @@ mod tests {
             from: 0.0,
             cache: dir.join("cache"),
             storage: dir.join("storage"),
-        };
+        }
+    }
+
+    #[test]
+    fn a_picture_is_as_large_as_needed() {
+        let dir = std::env::temp_dir().join(format!("slab-still-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("夜.png");
+        std::fs::write(&file, engine::gfx::encode_png(400, 200, &[200, 100, 50, 255].repeat(400 * 200)).unwrap()).unwrap();
+        assert_eq!((folder(&file), folder(&dir)), (file.clone(), dir.clone()));
+        let setup = setup(Project::load(&file).unwrap(), &dir, [0, 0, 100, 100]);
+        let mut p = Player::load(&setup, &|_| {}).unwrap();
+        let scale = |p: &Player| if let Content::Still(s) = &p.content { s.scale } else { panic!() };
+        assert_eq!(scale(&p), 0.5);
+        p.frame(0.0).unwrap();
+        let shown = p.snapshot().unwrap();
+        let wrong = shown[0].rgba.as_chunks::<4>().0.iter().find(|c| c[0].abs_diff(200) > 2 || c[2].abs_diff(50) > 2);
+        assert_eq!(wrong, None);
+        // Its original size needs every pixel.
+        p.obey(Order::User([("alignment".to_owned(), Value::from(3))].into_iter().collect())).unwrap();
+        assert_eq!(scale(&p), 1.0);
+        drop(p);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(needed(&Look::default(), &[Spot::whole([0, 0, 800, 800])], [400.0, 200.0]), 1.0);
+    }
+
+    #[test]
+    fn sleep_keeps_the_picture() {
+        let dir = std::env::temp_dir().join(format!("slab-sleep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("project.json"), r#"{"type":"scene","file":"scene.json","title":"t"}"#).unwrap();
+        std::fs::write(dir.join("scene.json"), r#"{"camera":{},"general":{"clearcolor":"0.2 0.6 1","orthogonalprojection":{"width":64,"height":36}},"objects":[]}"#).unwrap();
+        let setup = setup(Project::load(&dir).unwrap(), &dir, [0, 0, 64, 36]);
         let mut p = Player::load(&setup, &|_| {}).unwrap();
         p.frame(0.0).unwrap();
         let before = p.snapshot().unwrap();

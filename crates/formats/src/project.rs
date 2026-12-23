@@ -1,6 +1,7 @@
 use crate::json::{self, Map, Value};
 use crate::source::safe_join;
 use crate::{Result, steam};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -8,6 +9,8 @@ pub enum Kind {
     Scene,
     Video,
     Web,
+    /// A still picture: a file of its own, without a folder and a `project.json`.
+    Picture,
     Application,
 }
 
@@ -17,6 +20,7 @@ impl Kind {
             Self::Scene => "SCENE",
             Self::Video => "VIDEO",
             Self::Web => "WEB",
+            Self::Picture => "PICTURE",
             Self::Application => "APP",
         }
     }
@@ -27,16 +31,18 @@ impl Kind {
             "json" | "pkg" => Some(Self::Scene),
             "mp4" | "webm" | "mkv" | "mov" | "avi" | "wmv" | "m4v" => Some(Self::Video),
             "html" | "htm" => Some(Self::Web),
+            "png" | "jpg" | "jpeg" => Some(Self::Picture),
             _ => None,
         }
     }
 }
 
-/// A wallpaper folder, described by its `project.json`.
+/// A wallpaper folder, described by its `project.json`, or a single picture.
 #[derive(Clone, Debug)]
 pub struct Project {
     /// Folder name; the Workshop id for subscribed wallpapers.
     pub id: String,
+    /// Its folder. For a single picture the file itself.
     pub dir: PathBuf,
     /// Folder that holds the files to play. Differs from `dir` only for presets.
     pub content: PathBuf,
@@ -55,6 +61,9 @@ pub struct Project {
 
 impl Project {
     pub fn load(dir: &Path) -> Result<Self> {
+        if Kind::of_file(&dir.to_string_lossy()) == Some(Kind::Picture) && !dir.is_dir() {
+            return if dir.is_file() { Ok(Self::picture(dir)) } else { Err("the picture is not there".into()) };
+        }
         let v = read(dir)?;
         let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let text = |k: &str| v[k].as_str().unwrap_or_default().trim().to_owned();
@@ -102,8 +111,36 @@ impl Project {
         })
     }
 
-    /// The file to play, for video and web wallpapers.
+    /// A picture file as a wallpaper.
+    fn picture(file: &Path) -> Self {
+        let name = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().into_owned();
+        Self {
+            id: name(file.file_name()),
+            dir: file.into(),
+            content: file.parent().unwrap_or(file).into(),
+            kind: Kind::Picture,
+            preset: false,
+            title: name(file.file_stem()),
+            description: String::new(),
+            file: name(file.file_name()),
+            preview: Some(file.into()),
+            tags: Vec::new(),
+            rating: "Everyone".into(),
+            properties: Map::new(),
+            audio: false,
+        }
+    }
+
+    /// Whether this is only a file, without a folder of its own.
+    pub fn is_single(&self) -> bool {
+        self.kind == Kind::Picture && self.preview.as_ref() == Some(&self.dir)
+    }
+
+    /// The file to play, for video and web wallpapers and pictures.
     pub fn entry(&self) -> Option<PathBuf> {
+        if self.is_single() {
+            return Some(self.dir.clone()).filter(|p| p.is_file());
+        }
         safe_join(&self.content, &self.file).filter(|p| p.is_file())
     }
 
@@ -129,6 +166,34 @@ pub fn scan(roots: &[PathBuf]) -> (Vec<Project>, Vec<(PathBuf, String)>) {
             match Project::load(&dir) {
                 Ok(p) => ok.push(p),
                 Err(e) => bad.push((dir, e)),
+            }
+        }
+    }
+    (ok, bad)
+}
+
+/// Every picture below `root`, however deep. Wallpaper folders in there count as such.
+pub fn scan_pictures(root: &Path) -> (Vec<Project>, Vec<(PathBuf, String)>) {
+    let (mut ok, mut bad) = (Vec::new(), Vec::new());
+    // Links are not followed, so this ends; the depth is only for safety.
+    let mut dirs = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let (Ok(m), path) = (e.metadata(), e.path()) else { continue };
+            let hidden = m.file_attributes() & 2 != 0 || e.file_name().to_string_lossy().starts_with(['.', '$']);
+            if hidden || m.is_symlink() {
+                continue;
+            }
+            if m.is_dir() && path.join("project.json").is_file() {
+                match Project::load(&path) {
+                    Ok(p) => ok.push(p),
+                    Err(e) => bad.push((path, e)),
+                }
+            } else if m.is_dir() && depth < 16 {
+                dirs.push((path, depth + 1));
+            // An empty file is one that is only beginning to arrive.
+            } else if m.is_file() && m.len() > 0 && Kind::of_file(&path.to_string_lossy()) == Some(Kind::Picture) {
+                ok.push(Project::picture(&path));
             }
         }
     }
@@ -257,6 +322,29 @@ impl Cond<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_in_folders() {
+        let root = std::env::temp_dir().join(format!("slab-pictures-{}", std::process::id()));
+        let put = |name: &str, bytes: &[u8]| {
+            let p = root.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        };
+        for name in ["a.PNG", "夜 – ночь.jpg", "Nature/Forest/b.v2.jpeg", "notes.txt", ".hidden.png", "real/preview.jpg"] {
+            put(name, b"x");
+        }
+        put("arriving.png", b"");
+        put("real/project.json", br#"{"type":"video","file":"a.mp4","title":"Real"}"#);
+        std::fs::create_dir_all(root.join("folder.png")).unwrap();
+        let (mut ok, bad) = scan_pictures(&root);
+        ok.sort_by(|a, b| a.title.cmp(&b.title));
+        assert_eq!(ok.iter().map(|p| (p.title.as_str(), p.kind)).collect::<Vec<_>>(), [("Real", Kind::Video), ("a", Kind::Picture), ("b.v2", Kind::Picture), ("夜 – ночь", Kind::Picture)]);
+        assert!(bad.is_empty() && ok[1].is_single() && !ok[0].is_single());
+        assert_eq!(Project::load(&ok[3].dir).unwrap().entry(), Some(ok[3].dir.clone()));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(Project::load(&ok[3].dir).is_err() && scan_pictures(&root).0.is_empty());
+    }
 
     #[test]
     fn conditions() {

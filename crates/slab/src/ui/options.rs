@@ -400,6 +400,27 @@ impl App {
                 text(ui, &steam.as_ref().map_or("Not found".into(), |s| s.display().to_string()), 13.0, if steam.is_some() { pal().ink } else { pal().deep });
             });
         });
+        let pictures = pictures(&self.set);
+        let there = pictures.is_dir();
+        labelled(ui, "Your pictures", |ui| {
+            ui.horizontal(|ui| {
+                if ui.add(Push::new("Open").with(FOLDER).small()).on_hover_text("Opens the folder for your pictures").clicked() {
+                    make_pictures(&self.set);
+                    open_outside(&pictures.to_string_lossy());
+                }
+                if ui.add(Push::new("Another folder").small()).clicked() {
+                    self.choose_file(Chosen::Pictures, true, None);
+                }
+                if !self.set.general.pictures.is_empty() && Push::icon(CLOSE).small().named(ui, "Back to the standard folder").clicked() {
+                    self.set.general.pictures.clear();
+                    make_pictures(&self.set);
+                    self.library.look(places(&self.set));
+                }
+                text(ui, &pictures.display().to_string(), 13.0, if there { pal().ink } else { pal().deep });
+            });
+        });
+        let about = if there { "PNG and JPEG files in here are wallpapers too, as soon as you put them in. Folders in here become folders in the list." } else { "This folder is not there right now. Its pictures come back together with it." };
+        text(ui, about, 12.0, pal().soft);
         label(ui, "Further folders with wallpapers in them");
         let mut gone = None;
         for (i, f) in self.set.general.folders.iter().enumerate() {
@@ -412,7 +433,7 @@ impl App {
         }
         if let Some(i) = gone {
             self.set.general.folders.remove(i);
-            self.library.look(self.set.steam(), places(&self.set));
+            self.library.look(places(&self.set));
         }
         if ui.add(Push::new("Add a folder").with(PLUS).small()).clicked() {
             self.choose_file(Chosen::Folder, true, None);

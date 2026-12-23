@@ -6,7 +6,7 @@ use super::*;
 use egui::emath::GuiRounding;
 use crate::settings::Browser;
 use formats::project::Kind;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct State {
@@ -14,6 +14,8 @@ pub struct State {
     /// The folder that is looked into.
     pub shelf: Option<String>,
     new_shelf: String,
+    /// The folders in the user's folder of pictures, with how much is in each.
+    folders: BTreeMap<String, usize>,
     pub found: Vec<Rc<Entry>>,
     /// How many cards are next to each other.
     pub columns: usize,
@@ -80,8 +82,16 @@ impl App {
         }
         let words: Vec<&str> = now.1.split_whitespace().collect();
         let favorite = |e: &Entry| self.set.favorites.contains(&e.key);
-        let shelf = now.2.as_ref().and_then(|s| b.shelves.get(s));
-        let mut found: Vec<Rc<Entry>> = self.library.all.iter().filter(|e| matches(e, b, favorite(e), &words) && shelf.is_none_or(|s| s.contains(&e.key))).cloned().collect();
+        let mut folders = BTreeMap::new();
+        for e in self.library.all.iter().filter(|e| !e.shelf.is_empty()) {
+            // Also in every folder around it.
+            for end in e.shelf.match_indices('/').map(|m| m.0).chain([e.shelf.len()]) {
+                *folders.entry(e.shelf[..end].to_owned()).or_insert(0) += 1;
+            }
+        }
+        let shelf = now.2.as_ref().filter(|s| b.shelves.contains_key(*s) || folders.contains_key(*s));
+        let inside = |e: &Entry| shelf.is_none_or(|s| e.is_in(s) || b.shelves.get(s).is_some_and(|own| own.contains(&e.key)));
+        let mut found: Vec<Rc<Entry>> = self.library.all.iter().filter(|e| matches(e, b, favorite(e), &words) && inside(e)).cloned().collect();
         let name = |e: &Rc<Entry>| e.p.title.to_lowercase();
         let size = |e: &Rc<Entry>| self.library.sizes.get(&e.key).copied().unwrap_or(0);
         found.sort_by_cached_key(name);
@@ -108,6 +118,7 @@ impl App {
         tags.sort_by_key(|t| std::cmp::Reverse(t.1));
         self.installed.tags = tags.into_iter().map(|(t, _)| (format!("tag:{}", t.to_lowercase()), t)).collect();
         self.installed.found = found;
+        self.installed.folders = folders;
         self.installed.made_of = Some(now);
     }
 
@@ -130,7 +141,7 @@ impl App {
                 self.set.browser.descending = !down;
             }
             if Push::icon(REFRESH).small().named(ui, "Look for new wallpapers").clicked() {
-                self.library.look(self.set.steam(), places(&self.set));
+                self.library.look(places(&self.set));
             }
             let n = self.installed.found.len();
             text(ui, &if n == self.library.all.len() { n.to_string() } else { format!("{n} of {}", self.library.all.len()) }, 12.0, pal().soft);
@@ -308,6 +319,10 @@ impl App {
             }
         }
         for name in self.set.browser.shelves.keys().cloned().collect::<Vec<_>>() {
+            // It is there already because of where its file lies.
+            if e.is_in(&name) {
+                continue;
+            }
             let shelf = self.set.browser.shelves.entry(name.clone()).or_default();
             let inside = shelf.contains(&e.key);
             if line(ui, &format!("{} folder {name}", if inside { "Take out of" } else { "Put in" })) && !shelf.remove(&e.key) {
@@ -315,7 +330,7 @@ impl App {
             }
         }
         if line(ui, "Open its files") {
-            open_outside(&e.p.dir.to_string_lossy());
+            open_files(&e.p);
         }
         if e.origin == Origin::Workshop {
             if line(ui, "Workshop page") {
@@ -439,13 +454,19 @@ impl App {
     fn filters(&mut self, ui: &mut Ui) {
         heading(ui, "Folders");
         let mut gone = None;
-        let any = !self.set.browser.shelves.is_empty();
-        any.then(|| ui.horizontal_wrapped(|ui| {
-            for (name, inside) in &self.set.browser.shelves {
+        // The user's own ones, and those the pictures are in.
+        let mut all = self.installed.folders.clone();
+        self.set.browser.shelves.iter().for_each(|(name, inside)| *all.entry(name.clone()).or_insert(0) += inside.len());
+        (!all.is_empty()).then(|| ui.horizontal_wrapped(|ui| {
+            for (name, n) in &all {
                 let on = self.installed.shelf.as_ref() == Some(name);
-                let r = chip(ui, &format!("{name} {}", inside.len()), on);
+                let r = chip(ui, &format!("{name} {n}"), on);
                 if r.clicked() {
                     self.installed.shelf = (!on).then(|| name.clone());
+                }
+                // Only the user can take away what lies in their folder of pictures.
+                if !self.set.browser.shelves.contains_key(name) {
+                    continue;
                 }
                 r.context_menu(|ui| {
                     ui.set_width(170.0);
@@ -494,7 +515,7 @@ impl App {
             });
         };
         let pair = |k: &str, n: &str| (k.to_owned(), n.to_owned());
-        set(ui, "Type", &[pair("type:scene", "Scene"), pair("type:video", "Video"), pair("type:web", "Web"), pair("type:preset", "Preset")]);
+        set(ui, "Type", &[pair("type:scene", "Scene"), pair("type:video", "Video"), pair("type:web", "Web"), pair("type:picture", "Picture"), pair("type:preset", "Preset")]);
         set(ui, "From", &[pair("from:workshop", "Workshop"), pair("from:own", "My own"), pair("from:official", "Official")]);
         set(ui, "Rated", &[pair("rating:everyone", "Everyone"), pair("rating:questionable", "Questionable"), pair("rating:mature", "Mature")]);
         set(ui, "Also", &[pair("not:favorite", "Not a favorite")]);
