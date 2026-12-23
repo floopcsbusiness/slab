@@ -1,5 +1,5 @@
 //! What tells the styles apart: lines, corners, shadows and marks. Everything here does nothing in styles it is not for.
-use super::kit::{Palette, look, mix, pal};
+use super::kit::{Palette, look, mix, pal, soft};
 use egui::emath::GuiRounding;
 use egui::epaint::ClippedShape;
 use egui::*;
@@ -8,14 +8,18 @@ use egui::*;
 pub enum Look {
     #[default]
     Slab,
-    Minimal,
+    /// Icons along the left edge, cards on a dark page, and what is chosen in a wash of the accent.
+    Rail,
+    /// The wallpaper on the desktop, blurred, behind everything, and its colours.
+    Cover,
     Terminal,
 }
 
 impl Look {
     pub fn named(s: &str) -> Self {
         match s {
-            "minimal" => Self::Minimal,
+            "rail" => Self::Rail,
+            "cover" => Self::Cover,
             "terminal" => Self::Terminal,
             _ => Self::Slab,
         }
@@ -40,24 +44,24 @@ pub fn wash(t: f32) -> Color32 {
 pub fn edge() -> Stroke {
     match look() {
         Look::Slab => Stroke::new(2.0, pal().ink),
-        Look::Minimal => Stroke::new(1.0, key_colors(pal(), 0.0)[2]),
+        Look::Rail | Look::Cover => Stroke::new(1.0, key_colors(pal(), 0.0)[1]),
         Look::Terminal => Stroke::new(1.0, veil(0.45)),
     }
 }
 
 /// The corner of a picture or a card.
 pub fn corner(r: Rect) -> f32 {
-    if look() == Look::Minimal { (r.size().min_elem() * 0.22).clamp(0.0, ROUND) } else { 0.0 }
+    if soft() { (r.size().min_elem() * 0.22).clamp(0.0, ROUND) } else { 0.0 }
 }
 
 /// The corner of a button and of everything that looks like one.
 pub fn bend(r: Rect) -> f32 {
-    if look() == Look::Minimal { (r.size().min_elem() * 0.36).clamp(0.0, 10.0) } else { 0.0 }
+    if soft() { (r.size().min_elem() * 0.36).clamp(0.0, 12.0) } else { 0.0 }
 }
 
 /// Fully round ends, for knobs and thin lines.
 pub fn capsule(r: Rect) -> f32 {
-    if look() == Look::Minimal { r.size().min_elem().max(0.0) / 2.0 } else { 0.0 }
+    if soft() { r.size().min_elem().max(0.0) / 2.0 } else { 0.0 }
 }
 
 /// A soft shadow, for what floats above the rest.
@@ -71,66 +75,17 @@ pub fn faint() -> Shadow {
     Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(if super::kit::is_dark(pal().paper) { 0x44 } else { 0x14 }) }
 }
 
-/// Top, bottom and line of a button in the Minimal style, from plain to chosen.
-pub fn key_colors(c: Palette, on: f32) -> [Color32; 3] {
-    let v = |t| mix(c.paper, c.ink, t);
-    let (off, full) = if super::kit::is_dark(c.paper) {
-        ([v(0.117), v(0.08), v(0.173)], [Color32::WHITE, v(0.94), Color32::WHITE])
-    } else {
-        ([Color32::WHITE, mix(c.paper, Color32::WHITE, 0.36), v(0.078)], [mix(c.ink, Color32::WHITE, 0.12), c.ink, c.ink])
-    };
-    std::array::from_fn(|i| mix(off[i], full[i], on))
+/// A button in the round styles and the line around it, from plain to chosen.
+pub fn key_colors(c: Palette, on: f32) -> [Color32; 2] {
+    let line = if look() == Look::Cover { c.ink.gamma_multiply(0.12) } else { mix(c.surface, c.ink, if super::kit::is_dark(c.paper) { 0.09 } else { 0.15 }) };
+    [mix(c.key, c.tint, on), mix(line, c.tint, on)]
 }
 
-/// Words on a chosen button in the Minimal style.
-pub fn key_word(c: Palette) -> Color32 {
-    if super::kit::is_dark(c.paper) { super::kit::hex(0x111111) } else { Color32::WHITE }
-}
-
-/// A button in the Minimal style: a little lighter at the top, with a line around it and light inside the upper edge.
-/// `on` is for being chosen, `up` for the pointer, `pressed` for being held, when it is dark below the upper edge instead.
-pub fn key(p: &Painter, r: Rect, on: f32, up: f32, pressed: f32) {
+/// A button in the round styles. `on` is for being chosen, `up` for the pointer.
+pub fn key(p: &Painter, r: Rect, on: f32, up: f32) {
     let c = pal();
-    let [top, bottom, line] = key_colors(c, on);
-    let over = |b: Color32| mix(mix(b, c.ink, 0.05 * up * (1.0 - on)), c.paper, 0.12 * up * on);
-    let (top, bottom, round) = (over(top), over(bottom), bend(r));
-    let shine = mix(mix(top, Color32::WHITE, 0.2), mix(top, Color32::BLACK, 0.22), pressed);
-    let top = mix(top, Color32::BLACK, 0.08 * pressed);
-    let mut soft = faint();
-    soft.color = soft.color.gamma_multiply(1.0 - pressed);
-    p.add(soft.as_shape(r, round));
-    let one = 1.0 / p.pixels_per_point();
-    let inner = r.shrink(1.0);
-    p.add(graded(r, round, line, line, one));
-    p.add(graded(inner, round - 1.0, shine, bottom, one));
-    p.add(graded(Rect::from_min_max(inner.min + vec2(0.0, 1.0), inner.max), round - 1.0, top, bottom, one));
-}
-
-/// A round box that changes its color from top to bottom, with an edge as soft as `one` pixel.
-fn graded(r: Rect, round: f32, top: Color32, bottom: Color32, one: f32) -> Mesh {
-    let mut m = Mesh::default();
-    if !r.is_positive() {
-        return m;
-    }
-    let round = round.clamp(0.0, r.size().min_elem() / 2.0);
-    let at = |y: f32| mix(top, bottom, (y - r.min.y) / r.height());
-    let mid = r.shrink(round);
-    m.colored_vertex(r.center(), at(r.center().y));
-    const N: u32 = 8;
-    for (corner, i) in [mid.right_bottom(), mid.left_bottom(), mid.left_top(), mid.right_top()].into_iter().zip(0u8..).flat_map(|(c, q)| (0..=N).map(move |i| (c, q as f32 + i as f32 / N as f32))) {
-        let way = Vec2::angled(i * std::f32::consts::FRAC_PI_2);
-        let (a, b) = (corner + way * (round - one / 2.0), corner + way * (round + one / 2.0));
-        m.colored_vertex(a, at(a.y));
-        m.colored_vertex(b, Color32::TRANSPARENT);
-    }
-    let n = 4 * (N + 1);
-    for i in 0..n {
-        let (a, b) = (1 + 2 * i, 1 + 2 * ((i + 1) % n));
-        m.add_triangle(0, a, b);
-        m.add_triangle(a, a + 1, b);
-        m.add_triangle(b, a + 1, b + 1);
-    }
-    m
+    let [fill, line] = key_colors(c, on);
+    slip(p, r, mix(fill, c.ink, 0.06 * up), Stroke::new(1.0, line));
 }
 
 /// A box that glides and grows by less than a pixel at a time.
@@ -139,7 +94,7 @@ pub fn gliding(p: &Painter, r: Rect, round: f32, fill: Color32, line: Stroke) {
     p.add(if round > 1.0 && round >= half - 0.5 { round_ends(r, half, fill, line) } else { epaint::RectShape::new(r, round, fill, line, StrokeKind::Inside).with_round_to_pixels(false).into() });
 }
 
-/// The same on whole pixels, with fully round ends in Minimal.
+/// The same on whole pixels, with fully round ends in the round styles.
 pub fn pill(p: &Painter, r: Rect, fill: Color32, line: Stroke) {
     gliding(p, r.round_to_pixels(p.pixels_per_point()), capsule(r), fill, line);
 }
@@ -167,16 +122,53 @@ fn round_ends(r: Rect, half: f32, fill: Color32, line: Stroke) -> Shape {
 /// What menus and boxes over the page lie on.
 pub fn sheet() -> Frame {
     let f = Frame::new().fill(pal().paper).stroke(edge());
-    if look() == Look::Minimal { f.fill(raised()).corner_radius(ROUND).shadow(shadow(16.0)) } else { f }
+    if soft() { f.fill(raised()).corner_radius(ROUND).shadow(shadow(16.0)) } else { f }
 }
 
 pub fn menu() -> Frame {
-    if look() == Look::Minimal { sheet().inner_margin(MENU) } else { sheet() }
+    if soft() { sheet().inner_margin(MENU) } else { sheet() }
+}
+
+/// What the page lies on. In Cover the picture behind it is there already.
+pub fn page() -> Color32 {
+    if look() == Look::Cover { Color32::TRANSPARENT } else { pal().paper }
+}
+
+/// What the bars and the panels on the left lie on, and those on the right. Only Rail has them in another colour than the page.
+pub fn bar() -> Color32 {
+    if look() == Look::Rail { pal().surface } else { page() }
+}
+
+pub fn aside() -> Color32 {
+    if look() == Look::Rail { pal().side } else { page() }
+}
+
+/// The same for where there is nothing behind it.
+pub fn solid() -> Color32 {
+    if look() == Look::Cover { pal().paper } else { bar() }
+}
+
+/// The line between the parts of the window.
+pub fn seam() -> Stroke {
+    if look() == Look::Cover { Stroke::NONE } else { edge() }
+}
+
+/// The page of the Rail style lies in the bars around it: a line at its top and left, and a round corner between them.
+pub fn inset(p: &Painter, r: Rect) {
+    const N: u32 = 16;
+    let (round, at) = (20.0, r.min + Vec2::splat(0.5));
+    let arc = (0..=N).map(|i| at + Vec2::splat(round) - Vec2::angled(i as f32 / N as f32 * std::f32::consts::FRAC_PI_2) * round);
+    let mut m = Mesh::default();
+    m.colored_vertex(r.min, bar());
+    arc.clone().for_each(|a| m.colored_vertex(a, bar()));
+    (1..=N).for_each(|i| m.add_triangle(0, i, i + 1));
+    p.add(m);
+    p.line(std::iter::once(pos2(at.x, r.max.y)).chain(arc).chain([pos2(r.max.x, at.y)]).collect(), edge());
 }
 
 /// Lighter than the page, for what lies above it.
 pub fn raised() -> Color32 {
-    if super::kit::is_dark(pal().paper) { veil(0.05) } else { pal().surface }
+    pal().surface
 }
 
 /// Four corners around something, as on the screen of a camera. They close in as `t` goes from 0 to 1.

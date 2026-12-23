@@ -2,7 +2,7 @@
 use super::kit::*;
 use super::look::Look;
 use super::*;
-use crate::settings::{Colors, Theme};
+use crate::settings::{Colors, Theme, Tones};
 
 /// Name, background, text and accent. The first of each kind is the standard one.
 const BUILT: [(&str, u32, u32, u32); 10] = [
@@ -32,7 +32,7 @@ fn written(c: Color32) -> String {
 }
 
 /// Moves `c` towards `to` until it stands out enough from everything it is drawn on.
-fn readable(c: Color32, to: Color32, on: &[Color32], least: f32) -> Color32 {
+pub fn readable(c: Color32, to: Color32, on: &[Color32], least: f32) -> Color32 {
     (0..=20).map(|i| mix(c, to, i as f32 / 20.0)).find(|c| on.iter().all(|b| contrast(*c, *b) >= least)).unwrap_or(to)
 }
 
@@ -60,7 +60,35 @@ fn palette(paper: Color32, ink: Color32, accent: Color32) -> Palette {
         |k| (k.surface, k.soft),
     );
     let on = if contrast(Color32::WHITE, accent) >= 4.0 { Color32::WHITE } else { Color32::BLACK };
-    Palette { paper, surface, ink, soft, accent, deep: readable(accent, far, &[paper, surface], 4.5), on }
+    Palette { paper, surface, ink, soft, accent, deep: readable(accent, far, &[paper, surface], 4.5), on, key: surface, tint: surface, side: paper }
+}
+
+/// Background, bars and cards, and accent of the Rail style, for dark and light.
+const RAIL: [[u32; 3]; 2] = [[0x15181C, 0x25282E, 0x1FD470], [0xECEDEF, 0xFFFFFF, 0x0AA85C]];
+
+/// The Rail style in the user's colours. Whatever they are, words can be read on everything they are on.
+fn rail(t: &Tones, dark: bool) -> Palette {
+    let [paper, surface, accent] = RAIL[!dark as usize].map(hex);
+    let own = parse(&t.paper);
+    let paper = own.unwrap_or(paper);
+    let (far, near) = if is_dark(paper) { (Color32::WHITE, Color32::BLACK) } else { (Color32::BLACK, Color32::WHITE) };
+    let accent = parse(&t.accent).unwrap_or(accent);
+    let ink = readable(mix(far, paper, 0.05), far, &[paper], 4.5);
+    let fits = |c: Color32| contrast(ink, c) >= 4.5;
+    let key = |s: Color32| Some(mix(s, ink, 0.08)).filter(|c| fits(*c)).unwrap_or(mix(s, near, 0.08));
+    // Cards that go with a background of the user's, until they choose those too.
+    let wish = parse(&t.surface).unwrap_or(if own.is_some() { mix(paper, Color32::WHITE, if is_dark(paper) { 0.07 } else { 0.7 }) } else { surface });
+    // There is one colour for words, so cards on the other side of it come closer to the page.
+    let surface = (0..=20).map(|i| mix(wish, paper, i as f32 / 20.0)).find(|s| fits(*s) && fits(key(*s))).unwrap_or(paper);
+    let wash = |on: Color32, most: f32| (0..=8).map(|i| mix(on, accent, most * (1.0 - i as f32 / 8.0))).find(|c| fits(*c)).unwrap_or(on);
+    let (key, tint, side) = (key(surface), wash(surface, 0.26), wash(paper, 0.05));
+    let all = [paper, surface, key, tint, side];
+    let on = if contrast(Color32::WHITE, accent) >= 4.0 { Color32::WHITE } else { Color32::BLACK };
+    Palette { paper, surface, ink, soft: readable(mix(ink, paper, 0.3), far, &all, 4.5), accent, deep: readable(accent, far, &all, 4.5), on, key, tint, side }
+}
+
+fn tones(c: &Colors, dark: bool) -> &Tones {
+    if dark { &c.rail_dark } else { &c.rail_light }
 }
 
 /// Anything unreadable in the file becomes the standard colour.
@@ -86,12 +114,11 @@ fn chosen(c: &Colors, dark: bool) -> (&str, Palette) {
 
 /// The colours a style brings along, if it does.
 fn styled(look: Look, dark: bool) -> Option<Palette> {
-    let three = |paper, ink, accent| palette(hex(paper), hex(ink), hex(accent));
     match look {
         Look::Slab => None,
-        Look::Minimal if dark => Some(three(0x1C1C1E, 0xF2F2F4, 0x0A78F0)),
-        Look::Minimal => Some(three(0xF1F1F1, 0x171717, 0x0A78F0)),
-        Look::Terminal => Some(three(0x050805, 0x63F28A, 0x63F28A)),
+        Look::Rail => Some(rail(&Tones::default(), dark)),
+        Look::Cover => Some(cover::standard(dark)),
+        Look::Terminal => Some(palette(hex(0x050805), hex(0x63F28A), hex(0x63F28A))),
     }
 }
 
@@ -152,6 +179,12 @@ impl App {
             return read(&m.theme);
         }
         let c = &self.set.colors;
+        if self.look() == Look::Rail {
+            return rail(tones(c, self.dark()), self.dark());
+        }
+        if self.look() == Look::Cover {
+            return self.cover.colors(self.dark());
+        }
         tinted(styled(self.look(), self.dark()).unwrap_or_else(|| chosen(c, self.dark()).1), c)
     }
 
@@ -177,6 +210,13 @@ impl App {
             return self.theme_maker(ui);
         }
         let now = self.colors();
+        if self.look() == Look::Rail {
+            return self.rail_options(ui, &now);
+        }
+        if self.look() == Look::Cover {
+            text(ui, "The colors come from the wallpaper on your desktop.", 12.0, now.soft);
+            return;
+        }
         options::line(ui, "Accent color", |ui| {
             let c = &mut self.set.colors;
             let mut v = written(now.accent);
@@ -221,6 +261,32 @@ impl App {
         if ui.add(Push::new("Make your own").with(PLUS).small()).clicked() {
             let name = (1..).map(|i| if i == 1 { "My theme".to_owned() } else { format!("My theme {i}") }).find(|n| self.free(n, None)).unwrap_or_default();
             self.options.making = Some(Making { theme: Theme { name, paper: written(now.paper), ink: written(now.ink), accent: written(now.accent) }, was: None });
+        }
+    }
+
+    /// The three colours of the Rail style, one set for dark and one for light.
+    fn rail_options(&mut self, ui: &mut Ui, now: &Palette) {
+        let dark = self.dark();
+        let c = &mut self.set.colors;
+        let t = if dark { &mut c.rail_dark } else { &mut c.rail_light };
+        let wish = parse(&t.surface);
+        for (words, value, shown) in [("Background", &mut t.paper, now.paper), ("Bars and cards", &mut t.surface, wish.unwrap_or(now.surface)), ("Accent color", &mut t.accent, now.accent)] {
+            options::line(ui, words, |ui| {
+                let mut v = written(shown);
+                if picked(ui, &mut v, words) {
+                    *value = v;
+                }
+            });
+        }
+        if *t != Tones::default() && ui.add(Push::new("Back to the standard colors").with(UNDO).small()).clicked() {
+            *t = Tones::default();
+        }
+        text(ui, if dark { "These are for dark. Light has its own three." } else { "These are for light. Dark has its own three." }, 12.0, now.soft);
+        if wish.is_some_and(|w| w != now.surface) {
+            text(ui, "The bars and cards are shown closer to the background, so that the text can be read on both.", 12.0, now.deep);
+        }
+        if let Some(w) = weak(now) {
+            text(ui, w, 12.0, now.deep);
         }
     }
 
@@ -389,16 +455,32 @@ mod tests {
 
     #[test]
     fn styles_can_be_read() {
-        for (look, dark) in [(Look::Minimal, true), (Look::Minimal, false), (Look::Terminal, true)] {
+        for (look, dark) in [(Look::Rail, true), (Look::Rail, false), (Look::Cover, true), (Look::Cover, false), (Look::Terminal, true)] {
             let p = styled(look, dark).unwrap();
             assert!(weak(&p).is_none() && contrast(p.on, p.accent) >= 4.0 && contrast(p.soft, p.surface) >= 4.5, "{look:?} {dark}");
         }
-        // Also on the buttons of Minimal, and what is typed or hinted at in a field.
-        for dark in [true, false] {
-            let p = styled(Look::Minimal, dark).unwrap();
-            let ([top, bottom, _], chosen) = (look::key_colors(p, 0.0), look::key_colors(p, 1.0));
-            assert!([top, bottom].iter().all(|b| contrast(p.ink, *b) >= 4.5) && contrast(p.soft, bottom) >= 4.5, "{dark}");
-            assert!(chosen[..2].iter().all(|b| contrast(look::key_word(p), *b) >= 4.5), "{dark}");
+    }
+
+    #[test]
+    fn rail_can_be_read_in_any_colours() {
+        let steps = [0u32, 64, 118, 128, 190, 255];
+        let some: Vec<String> = steps.iter().flat_map(|r| steps.iter().map(move |g| (r, g))).flat_map(|(r, g)| steps.iter().map(move |b| written(hex(r << 16 | g << 8 | b)))).collect();
+        for (i, paper) in some.iter().enumerate() {
+            for (j, accent) in some.iter().enumerate().step_by(7) {
+                let t = Tones { paper: paper.clone(), surface: some[(i * 31 + j) % some.len()].clone(), accent: accent.clone() };
+                let p = rail(&t, true);
+                for back in [p.paper, p.surface, p.key, p.tint, p.side] {
+                    assert!([p.ink, p.soft, p.deep].iter().all(|c| contrast(*c, back) >= 4.5), "{t:?}");
+                }
+                assert!(contrast(p.on, p.accent) >= 4.0);
+            }
+        }
+        // The standard ones are taken as they are, and one colour of one's own leaves the others alone.
+        for (dark, [paper, surface, accent]) in [true, false].into_iter().zip(RAIL.map(|c| c.map(hex))) {
+            let p = rail(&Tones::default(), dark);
+            assert!((p.paper, p.surface, p.accent) == (paper, surface, accent) && weak(&p).is_none());
+            let q = rail(&Tones { accent: "#8844FF".into(), paper: "nonsense".into(), ..Default::default() }, dark);
+            assert!((q.paper, q.surface, q.accent) == (paper, surface, hex(0x8844FF)));
         }
     }
 

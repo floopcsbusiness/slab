@@ -15,6 +15,8 @@ pub struct State {
     programs: Vec<String>,
     saver: Option<bool>,
     pub making: Option<themes::Making>,
+    /// The user wants to read what is new once more.
+    pub news: bool,
 }
 
 const PARTS: [&str; 10] = ["When you are busy", "Exceptions", "Playback", "Look", "Windows", "Screensaver", "Hotkeys", "Folders", "Help", "Start over"];
@@ -131,8 +133,7 @@ impl App {
     }
 
     pub fn options_page(&mut self, ui: &mut Ui) {
-        let p = pal();
-        let side = Frame::new().fill(p.paper).inner_margin(Margin { left: 20, right: 12, top: 18, bottom: 0 });
+        let side = Frame::new().fill(look::bar()).inner_margin(Margin { left: 20, right: 12, top: 18, bottom: 0 });
         let left = Panel::left("parts").exact_size(238.0).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, name) in PARTS.iter().enumerate() {
@@ -142,7 +143,7 @@ impl App {
             }
         });
         let r = left.response.rect;
-        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::edge());
+        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::seam());
         CentralPanel::no_frame().show(ui, |ui| {
             let view = ui.max_rect();
             ScrollArea::vertical().auto_shrink(false).id_salt("options").show(ui, |ui| {
@@ -164,6 +165,9 @@ impl App {
                             self.part(ui, i);
                         });
                         ui.add_space(26.0);
+                        if look() == look::Look::Rail && i + 1 < PARTS.len() {
+                            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().min.y - 14.0, look::edge());
+                        }
                     }
                     self.options.here = here;
                     ui.add_space((view.height() - 160.0).max(0.0));
@@ -202,6 +206,9 @@ impl App {
                 switch(ui, &mut self.set.general.updates, "Look for a new version on GitHub when this window opens");
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
+                    if ui.add(Push::new("What is new").small()).clicked() {
+                        self.options.news = true;
+                    }
                     if ui.add(Push::new("Problems").small()).on_hover_text("Opens the list of what went wrong").clicked() {
                         let f = settings::cache().join("log.txt");
                         if f.is_file() { open_outside(&f.to_string_lossy()) } else { self.say("Nothing went wrong so far", false) }
@@ -325,7 +332,7 @@ impl App {
     fn look_options(&mut self, ui: &mut Ui) {
         if self.options.making.is_none() {
             let style = &mut self.set.colors.style;
-            line(ui, "Style", |ui| segments(ui, "style", style, &[(String::new(), "Slab"), ("minimal".to_owned(), "Minimal"), ("terminal".to_owned(), "Terminal")], 11.5));
+            line(ui, "Style", |ui| segments(ui, "style", style, &[(String::new(), "Slab"), ("rail".to_owned(), "Rail"), ("cover".to_owned(), "Cover"), ("terminal".to_owned(), "Terminal")], 11.5));
         }
         let terminal = self.look() == super::look::Look::Terminal;
         let g = &mut self.set.general;
@@ -453,11 +460,11 @@ fn part_name(ui: &mut Ui, i: usize, name: &str, on: bool) -> Response {
     r.widget_info(|| WidgetInfo::selected(Role::Link, true, on, name));
     let t = follow(ui.ctx(), Id::unique(("part name", i)), on as u8 as f32, 0.3, LIFT);
     let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.15, EASE);
-    if look() == look::Look::Minimal {
+    if soft() {
         // Left of the words as far as the headings on the other pages.
         backing(ui.painter(), rect, t, h);
         let g = caps(ui.painter(), name, medium(13.0), Color32::PLACEHOLDER, rect.width() - 20.0, 1);
-        ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - g.size().y / 2.0), g, mix(p.ink, look::key_word(p), t));
+        ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - g.size().y / 2.0), g, mix(p.ink, p.deep, t));
         ring(ui, rect, &r);
         return r.on_hover_cursor(CursorIcon::PointingHand);
     }

@@ -374,7 +374,7 @@ fn filled(p: &Painter, rect: Rect, tex: &TextureHandle, opacity: f32) {
     }
 }
 
-fn load(job: &Job) -> Option<Frames> {
+pub fn load(job: &Job) -> Option<Frames> {
     let image = |(w, h, px): (u32, u32, Vec<u8>)| ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
     let still = |b: &[u8]| {
         let p = engine::gfx::decode_photo(b, |[w, h]| LARGEST as f32 / w.max(h) as f32).ok()?;

@@ -1,5 +1,6 @@
 //! The window with the controls. A program of its own that ends when it is closed, so it costs nothing while you do not look at it.
 mod burst;
+mod cover;
 mod details;
 #[cfg(feature = "drive")]
 mod drive;
@@ -9,6 +10,7 @@ mod installed;
 mod kit;
 mod library;
 mod look;
+mod news;
 mod options;
 mod paint;
 mod playlists;
@@ -160,6 +162,7 @@ pub struct App {
     pub switcher: switcher::State,
     search: search::State,
     update: update::State,
+    cover: cover::State,
     gpu: Rc<Gpu>,
 }
 
@@ -197,6 +200,7 @@ impl App {
             switcher: Default::default(),
             search: Default::default(),
             update: Default::default(),
+            cover: Default::default(),
             gpu,
         }
     }
@@ -290,7 +294,7 @@ impl App {
                 // The themes someone made are work, not settings.
                 let colors = settings::Colors { themes: std::mem::take(&mut self.set.colors.themes), ..Default::default() };
                 let new = Settings { screens: self.set.screens.clone(), layout: self.set.layout, colors, ..Default::default() };
-                self.set = Settings { general: settings::General { welcomed: true, search_key: true, ..Default::default() }, hotkeys: Settings::first().hotkeys, ..new };
+                self.set = Settings { general: settings::General { welcomed: true, seen: std::mem::take(&mut self.set.general.seen), search_key: true, ..Default::default() }, hotkeys: Settings::first().hotkeys, ..new };
                 self.library.look(places(&self.set));
                 self.say("Everything is back to how it was at first", false);
             }
@@ -299,7 +303,9 @@ impl App {
 
     fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.follow_wallpaper(&ctx);
         dress(&ctx, self.colors(), self.set.general.motion && self.motion, self.look());
+        self.backdrop(ui);
         for f in self.library.take() {
             self.pictures.forget(&f);
             let key = settings::key(&f);
@@ -324,6 +330,7 @@ impl App {
             self.dropped(&ctx);
         }
         let page = self.page;
+        let rest = ui.available_rect_before_wrap();
         CentralPanel::no_frame().show(ui, |ui| match page {
             Page::Workshop => self.workshop_page(ui),
             Page::Playlists => self.playlists_page(ui),
@@ -334,6 +341,10 @@ impl App {
             Page::Search => self.search_page(ui),
         });
         if !self.page.small() {
+            if look() == Look::Rail {
+                look::inset(ui.painter(), rest);
+            }
+            self.news(&ctx);
             self.welcome(&ctx);
         }
         self.questions(&ctx);
@@ -347,19 +358,70 @@ impl App {
         }
     }
 
-    fn header(&mut self, ui: &mut Ui) {
+    /// The Rail style has the pages as icons along the left edge, and only says at the top which one is open.
+    fn rail(&mut self, ui: &mut Ui) {
         let p = pal();
-        let r = Panel::top("header").exact_size(66.0).resizable(false).frame(Frame::new().fill(p.paper).inner_margin(Margin::symmetric(20, 0))).show_separator_line(false).show(ui, |ui| {
+        let face = |page| match page {
+            Page::Workshop => GLOBE,
+            Page::Playlists => LIST,
+            Page::Editor => PENCIL,
+            Page::Settings => GEAR,
+            _ => PICTURE,
+        };
+        Panel::top("bar").exact_size(54.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(look::bar()).inner_margin(Margin { left: 23, right: 16, top: 0, bottom: 0 })).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                logo(ui);
+                ui.add_space(8.0);
+                if let Some((page, name)) = PAGES.iter().find(|x| x.0 == self.page) {
+                    let (at, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    icon(ui.painter(), at.center(), 13.0, face(*page), p.soft);
+                    let g = plain(ui.painter(), name, medium(14.0), p.ink, 200.0, 1);
+                    let (at, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    ui.painter().galley(at.min, g, p.ink);
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| self.playback(ui));
+            });
+        });
+        Panel::left("rail").exact_size(64.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(look::bar())).show(ui, |ui| {
+            let all = ui.max_rect();
+            for (i, (page, name)) in PAGES.iter().enumerate() {
+                let y = if *page == Page::Settings { all.max.y - 32.0 } else { all.min.y + 28.0 + 52.0 * i as f32 };
+                let rect = Rect::from_center_size(pos2(all.center().x, y), Vec2::splat(44.0));
+                let r = ui.interact(rect, Id::unique(("rail", name)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, self.page == *page, *name));
+                if r.clicked() {
+                    self.page = *page;
+                }
+                let on = follow(ui.ctx(), r.id.with("on"), (self.page == *page) as u8 as f32, 0.2, EASE);
+                let up = touch(ui, &r).0;
+                look::pill(ui.painter(), rect, mix(look::wash(0.09 * up), p.tint, on), Stroke::NONE);
+                icon(ui.painter(), rect.center(), 18.0, face(*page), mix(mix(p.soft, p.ink, up), p.deep, on));
+                ring(ui, rect.shrink(4.0), &r);
+                r.on_hover_ui(|ui| _ = text(ui, name, 12.0, p.ink));
+            }
+        });
+    }
+
+    fn header(&mut self, ui: &mut Ui) {
+        if look() == Look::Rail {
+            return self.rail(ui);
+        }
+        let r = Panel::top("header").exact_size(66.0).resizable(false).frame(Frame::new().fill(look::page()).inner_margin(Margin::symmetric(20, 0))).show_separator_line(false).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 logo(ui);
                 ui.add_space(14.0);
-                segments(ui, "pages", &mut self.page, &PAGES, 13.0);
+                if look() == Look::Cover {
+                    self.page_words(ui);
+                } else {
+                    segments(ui, "pages", &mut self.page, &PAGES, 13.0);
+                }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| self.playback(ui));
             });
         });
         let line = r.response.rect;
-        ui.painter().hline(line.x_range(), line.max.y - 1.0, look::edge());
+        ui.painter().hline(line.x_range(), line.max.y - 1.0, look::seam());
     }
 
     /// Controls that are always there, from right to left.
@@ -442,11 +504,11 @@ impl App {
             let r = Area::new(id).anchor(Align2::RIGHT_BOTTOM, vec2(-22.0 + if look() == Look::Terminal { 0.0 } else { 40.0 * (1.0 - t) }, y)).order(Order::Tooltip).interactable(false).show(ctx, |ui| {
                 ui.multiply_opacity(t);
                 let words = if look() == Look::Terminal { format!("{} {}", if n.bad { "!" } else { ">" }, n.text.to_lowercase()) } else { n.text.clone() };
-                let left = if look() == Look::Minimal { 30.0 } else { 0.0 };
+                let left = if soft() { 30.0 } else { 0.0 };
                 let g = plain(ui.painter(), &words, font(13.0), p.ink, 380.0, 6);
                 let (rect, r) = ui.allocate_exact_size(g.size() + vec2(28.0 + left, 22.0), Sense::hover());
                 r.widget_info(|| WidgetInfo::labeled(Role::Label, true, &n.text));
-                if look() == Look::Minimal {
+                if soft() {
                     let round = look::ROUND;
                     ui.painter().add(look::shadow(18.0).as_shape(rect, round));
                     ui.painter().rect(rect, round, look::raised(), look::edge(), StrokeKind::Inside);
@@ -518,7 +580,7 @@ fn logo(ui: &mut Ui) {
     let block = Rect::from_min_size(pos2(rect.min.x, rect.center().y - 9.0), Vec2::splat(18.0));
     if look() != Look::Slab {
         let middle = rect.center().y - g.size().y / 2.0;
-        if look() == Look::Minimal {
+        if soft() {
             let block = block.expand(1.0 + 1.5 * up);
             look::gliding(ui.painter(), block, block.width() * 0.3, p.accent, Stroke::NONE);
             let g = plain(ui.painter(), "SLAB", medium(20.0), p.ink, 200.0, 1);
@@ -875,9 +937,9 @@ fn attribute(h: HWND, what: DWMWINDOWATTRIBUTE, v: u32) {
 fn title_bar(h: HWND) {
     let p = pal();
     let rgb = |c: Color32| u32::from_le_bytes([c.r(), c.g(), c.b(), 0]);
-    let corners = if look() == Look::Minimal { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+    let corners = if soft() { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
     attribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, corners.0 as u32);
-    attribute(h, DWMWA_CAPTION_COLOR, rgb(p.paper));
+    attribute(h, DWMWA_CAPTION_COLOR, rgb(look::solid()));
     attribute(h, DWMWA_TEXT_COLOR, rgb(p.ink));
     attribute(h, DWMWA_BORDER_COLOR, rgb(look::edge().color));
     attribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, is_dark(p.paper) as u32);

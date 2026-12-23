@@ -2,7 +2,7 @@
 
 An original wallpaper player for Windows, in Rust, that plays the Wallpaper Engine (WE) library already on this PC. It has its own name, interface, icons and code. No WE code or files are copied: SLAB reads the installed WE folder in place, so WE has to stay installed in Steam. It does not have to run.
 
-Status: **built, version 1.6.0** (December 2026).
+Status: **built, version 1.7.0** (December 2026).
 
 ## What it does
 
@@ -18,9 +18,9 @@ Status: **built, version 1.6.0** (December 2026).
 - Quick switcher (`Ctrl+Alt+S`): a small window with search, sorting and the cards. Its own process (`--switch`), gone when closed. Arrow keys and pointer share one highlight.
 - Search box (`Ctrl+Alt+F`): type a name, Enter shows the wallpaper. Its own process (`--search`) and see-through window (`ui/search.rs`). Names that start with the words come first, then words in the name, then tags. What the library hides stays hidden. Settings from before get the hotkey once, unless it is taken.
 - Themes (Settings, Look): five dark and five light ones, an accent color of your own, and a maker for new ones (background, text, accent; the rest follows from these). Dark, light or like Windows picks between the chosen dark and light theme.
-- Styles (Settings, Look): Slab, Minimal (soft corners, Segoe UI, dark and light) and Terminal (green on black, Consolas, scanlines). Each has its own controls, hover, focus and selection, drawn in `ui/kit.rs` with the shapes in `ui/look.rs`; the colored offset shadow is only in Slab. Minimal: buttons with a slight gradient, a thin line and hardly any shadow, which go down by a pixel when pressed; what is chosen is near-black, or near-white in the dark; the accent is left for the logo, switches, sliders, the focus and the ring around a chosen picture (`key` in `ui/look.rs`). Terminal: light and dark swap from the left, `>` and corner brackets, `[x]` switches, meters of blocks, movement in steps. Themes belong to Slab, the accent color to all three.
+- Styles (Settings, Look): Slab, Rail (like a game launcher), Cover (like a music player) and Terminal (green on black, Consolas, scanlines). Each has its own controls, hover, focus and selection, drawn in `ui/kit.rs` with the shapes in `ui/look.rs`; the colored offset shadow is only in Slab. Rail and Cover have round corners, Segoe UI and flat buttons (`soft` in `ui/kit.rs`). There was a style Minimal until 1.7.0; whoever still has it gets Rail. Terminal: light and dark swap from the left, `>` and corner brackets, `[x]` switches, meters of blocks, movement in steps. Rail: a bar at the top and icons down the left edge around a page with a round corner, cards, filters on the right; background, bars and cards, and accent can be chosen for dark and light apart (`rail` in `ui/themes.rs` keeps the text readable). Cover (`ui/cover.rs`): the preview of the wallpaper on the chosen screen is shrunk to 64 by 36 pixels and blurred once, when the wallpaper changes, and the graphics card draws it large behind the window. The palette comes from it, and every pixel is moved until text can be read on it. What is on stands above the list; its details open with Options. Themes belong to Slab, the accent color to Slab and Terminal.
 - Changing the style, the theme or dark and light takes 1.4 seconds, or 0.4 to 4 with the slider under Look: the window falls apart into particles from where it was clicked, they gather in a glowing ball, it bursts, and every particle lands in the new window (`ui/burst.rs`, all on the graphics card). Clicks do nothing meanwhile. A switch under Look turns it off, and without movement it is off too.
-- In Slab, icons scatter into pixels and gather into the next one when a state changes, and scatter once when a plain icon button is clicked (`morph` in `kit.rs`, from the user's own website). Minimal has smooth icons that fade over (`ui/smooth.rs`), Terminal writes the new one line by line. Nothing moves on its own, and `Movement in this window` switches it off.
+- In Slab, icons scatter into pixels and gather into the next one when a state changes, and scatter once when a plain icon button is clicked (`morph` in `kit.rs`, from the user's own website). Rail and Cover have smooth icons that fade over (`ui/smooth.rs`), Terminal writes the new one line by line. Nothing moves on its own, and `Movement in this window` switches it off.
 - Tray icon, hotkeys, screensaver, own picture as Windows background, icon hiding.
 - On first start it takes over the wallpaper, options and playlists set in WE. It never writes to WE's settings.
 
@@ -68,7 +68,9 @@ It goes to `%LOCALAPPDATA%\Programs\Slab`, with a Start menu entry and an entry 
 
 When the interface opens, it asks GitHub for the latest release of `floopcsbusiness/slab` on its own thread (`ui/update.rs`). Errors and no connection say nothing. The player alone and the quick switcher never ask. A newer version shows a line with a button. The button downloads `SlabSetup.exe`, compares it with the SHA-256 that GitHub gives for it, and starts it with `--update`. The switch is in Settings, Help.
 
-To release: raise `version` in `Cargo.toml`, commit, run `make-setup.cmd`, push, and make a release with the tag `v<version>` and `SlabSetup.exe` in it. The names have to be exactly these.
+The first time the window opens after an update, `ui/news.rs` shows what changed since the version seen last (`general.seen`), from `CHANGELOG.md`, which is built into the program. New users do not see it. A test fails when `CHANGELOG.md` has no part for the version in `Cargo.toml`.
+
+To release: write what is new for users into `CHANGELOG.md` under the new version, raise `version` in `Cargo.toml`, commit, run `make-setup.cmd`, push, and make a release with the tag `v<version>`, the same words as in `CHANGELOG.md`, and `SlabSetup.exe` in it. The names have to be exactly these.
 
 ## How close to WE
 

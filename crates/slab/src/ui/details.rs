@@ -544,7 +544,7 @@ pub fn link(ui: &mut Ui, words: &str, url: &str) {
     let (rect, r) = ui.allocate_exact_size(g.size(), Sense::click());
     r.widget_info(|| WidgetInfo::labeled(Role::Link, true, words));
     let h = follow(ui.ctx(), r.id.with("over"), r.hovered() as u8 as f32, 0.2, EASE);
-    if look() == look::Look::Minimal {
+    if soft() {
         ui.painter().galley(rect.min, g, p.deep);
         ui.painter().hline(rect.x_range(), rect.max.y - 1.0, Stroke::new(1.0, p.deep.gamma_multiply(h)));
         ring(ui, rect, &r);

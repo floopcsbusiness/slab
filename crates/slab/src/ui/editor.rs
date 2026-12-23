@@ -416,7 +416,7 @@ impl App {
             paint.rect_filled(all, 0.0, p.paper.gamma_multiply(0.85));
             match look() {
                 look::Look::Slab => _ = paint.rect_stroke(all.shrink(14.0), 0.0, Stroke::new(4.0, p.accent), StrokeKind::Inside),
-                look::Look::Minimal => _ = paint.rect(all.shrink(16.0), look::ROUND, p.accent.gamma_multiply(0.12), Stroke::new(2.0, p.accent), StrokeKind::Inside),
+                look::Look::Rail | look::Look::Cover => _ = paint.rect(all.shrink(16.0), look::ROUND, p.accent.gamma_multiply(0.12), Stroke::new(2.0, p.accent), StrokeKind::Inside),
                 look::Look::Terminal => look::brackets(&paint, all.shrink(20.0), 1.0, p.accent),
             }
             let g = caps(&paint, "Drop it here", medium(30.0), p.ink, 600.0, 1);
@@ -576,7 +576,10 @@ impl App {
             cards(ui, "own", 190.0, own.len(), None, |i| Id::unique(("own", &own[i].key)), |ui, i, id, rect, late| {
                 let e = &own[i];
                 let (r, paint, image) = Tile { id, rect, title: &e.p.title, late, on: false, picked: false, keys: false }.show(ui, |ctx, paint, image, _| self.picture(ctx, paint, id, image, e, false));
-                if !Self::ours(&e.p.dir) {
+                let ours = Self::ours(&e.p.dir);
+                if super::kit::soft() {
+                    super::installed::kind_tag(&paint, image, &if ours { super::installed::kind_of(e) } else { "Edits a copy".into() });
+                } else if !ours {
                     super::installed::tag(&paint, image.left_bottom() + vec2(8.0, -26.0), "Edits a copy", pal().ink, pal().paper);
                 }
                 if r.clicked() {
@@ -630,8 +633,7 @@ impl App {
 
     /// Name and buttons, the same for every kind.
     fn work_bar(&mut self, ui: &mut Ui) {
-        let p = pal();
-        let r = Panel::top("work").exact_size(58.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.paper).inner_margin(Margin::symmetric(20, 0))).show(ui, |ui| {
+        let r = Panel::top("work").exact_size(58.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(look::page()).inner_margin(Margin::symmetric(20, 0))).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 if ui.add(Push::new("Done").with(CHECK).small()).clicked() {
@@ -673,7 +675,7 @@ impl App {
             });
         });
         let r = r.response.rect;
-        ui.painter().hline(r.x_range(), r.max.y - 1.0, look::edge());
+        ui.painter().hline(r.x_range(), r.max.y - 1.0, look::seam());
     }
 
     /// Videos and pages have nothing inside to change here.
@@ -704,10 +706,8 @@ impl App {
             return;
         }
         self.keys(ui);
-        let p = pal();
-        let frame = || Frame::new().fill(p.paper);
-        let left = Panel::left("layers").exact_size(250.0).resizable(false).show_separator_line(false).frame(frame().inner_margin(Margin { left: 20, right: 12, top: 14, bottom: 10 })).show(ui, |ui| self.layers(ui));
-        let right = Panel::right("layer").exact_size(330.0).resizable(false).show_separator_line(false).frame(frame()).show(ui, |ui| {
+        let left = Panel::left("layers").exact_size(250.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(look::bar()).inner_margin(Margin { left: 20, right: 12, top: 14, bottom: 10 })).show(ui, |ui| self.layers(ui));
+        let right = Panel::right("layer").exact_size(330.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(look::aside())).show(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).id_salt(("layer", self.editor.work.as_ref().and_then(|w| w.pick))).show(ui, |ui| {
                 Frame::new().inner_margin(Margin { left: 20, right: 10, top: 14, bottom: 30 }).show(ui, |ui| {
                     ui.set_width(330.0 - 20.0 - 10.0 - 16.0);
@@ -721,7 +721,7 @@ impl App {
         });
         let lines = [left.response.rect.max.x - 1.0, right.response.rect.min.x + 1.0];
         CentralPanel::no_frame().show(ui, |ui| self.view(ui));
-        lines.iter().for_each(|x| _ = ui.painter().vline(*x, left.response.rect.y_range(), look::edge()));
+        lines.iter().for_each(|x| _ = ui.painter().vline(*x, left.response.rect.y_range(), look::seam()));
     }
 
     fn keys(&mut self, ui: &mut Ui) {
@@ -814,7 +814,7 @@ impl App {
                     } else {
                         paint.add(Shape::closed_line(o.clone(), Stroke::new(4.0, Color32::BLACK)));
                         paint.add(Shape::closed_line(o.clone(), Stroke::new(2.0, p.accent)));
-                        o.iter().for_each(|c| _ = paint.rect(Rect::from_center_size(*c, Vec2::splat(9.0)), if look() == look::Look::Minimal { 4.5 } else { 0.0 }, p.paper, Stroke::new(2.0, p.accent), StrokeKind::Inside));
+                        o.iter().for_each(|c| _ = paint.rect(Rect::from_center_size(*c, Vec2::splat(9.0)), if soft() { 4.5 } else { 0.0 }, p.paper, Stroke::new(2.0, p.accent), StrokeKind::Inside));
                     }
                 }
                 if r.dragged() && r.drag_delta() != Vec2::ZERO {
@@ -1098,7 +1098,7 @@ impl App {
         let p = pal();
         if o["text"]["script"].is_null() {
             let mut t = bare(&o["text"]).as_str().unwrap_or_default().to_owned();
-            let round = if look() == look::Look::Minimal { 10.0 } else { 0.0 };
+            let round = if soft() { 10.0 } else { 0.0 };
             let frame = Frame::new().fill(p.surface).stroke(look::edge()).corner_radius(round).inner_margin(Margin::symmetric(10, 7));
             let r = frame.show(ui, |ui| ui.add(TextEdit::multiline(&mut t).frame(Frame::NONE).font(font(13.0)).desired_rows(2).desired_width(ui.available_width()))).inner;
             r.clone().accessible_name("Text");

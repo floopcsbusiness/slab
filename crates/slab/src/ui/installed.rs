@@ -51,13 +51,9 @@ pub fn matches(e: &Entry, b: &Browser, favorite: bool, words: &[&str]) -> bool {
 
 impl App {
     pub fn installed_page(&mut self, ui: &mut Ui) {
-        let p = pal();
         self.refresh_list();
-        let side = Frame::new().fill(p.paper).inner_margin(Margin { left: 20, right: 8, top: 18, bottom: 0 });
-        let left = Panel::left("where").exact_size(258.0).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| self.where_panel(ui));
-        let r = left.response.rect;
-        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::edge());
         let open = self.pick.as_ref().and_then(|k| self.library.get(k)).cloned();
+        beside(ui, "where", open.is_some(), |ui| self.where_panel(ui));
         drawer(ui, "details", open.is_some(), |ui| {
             if let Some(e) = open {
                 self.details_panel(ui, &e);
@@ -66,6 +62,9 @@ impl App {
         CentralPanel::no_frame().show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 20, right: 10, top: 18, bottom: 0 }).show(ui, |ui| {
                 rising(ui, Id::unique("installed"), 0.0, |ui| {
+                    if look() == Look::Cover && self.pick.is_none() {
+                        self.hero(ui);
+                    }
                     self.toolbar(ui);
                     ui.add_space(6.0);
                     self.grid(ui, None);
@@ -213,7 +212,9 @@ impl App {
             self.pick = Some(e.key.clone());
         }
         let picked = self.pick.as_deref() == Some(&e.key);
-        let t = Tile { id, rect, title: &e.p.title, late, on, picked, keys };
+        // Without details open, Cover marks what is on.
+        let ringed = picked || on && !keys && look() == Look::Cover;
+        let t = Tile { id, rect, title: &e.p.title, late, on, picked: ringed, keys };
         let (r, paint, image) = t.show(ui, |ctx, paint, image, over| {
             let moves = over && e.p.preview.as_ref().is_some_and(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")));
             self.picture(ctx, paint, id, image, e, moves);
@@ -221,9 +222,7 @@ impl App {
         if on {
             tag(&paint, image.left_top() + vec2(8.0, 8.0), "On", p.accent, p.on);
         }
-        let kind = recased(if e.p.preset { "PRESET" } else { e.p.kind.label() }, look());
-        let kind = &*kind;
-        tag(&paint, pos2(image.min.x + 8.0, image.max.y - 27.0), kind, p.ink, p.paper);
+        kind_tag(&paint, image, &kind_of(e));
         // The star shows itself when the pointer comes, or when it is set.
         let favorite = self.set.favorites.contains(&e.key);
         let near = ui.rect_contains_pointer(rect);
@@ -239,7 +238,7 @@ impl App {
             let jump = follow(ui.ctx(), id.with("star jump"), 0.0, 0.5, SPRING);
             let mut top = ui.new_child(UiBuilder::new().max_rect(rect));
             top.multiply_opacity(star * paint.opacity());
-            if look() == Look::Minimal {
+            if soft() {
                 let over = follow(ui.ctx(), id.with("star over"), s.hovered() as u8 as f32, 0.2, SPRING);
                 let spot = spot.expand(jump * 3.0 + over * 1.5);
                 look::gliding(top.painter(), spot, look::bend(spot), Color32::from_black_alpha(140), Stroke::NONE);
@@ -251,11 +250,15 @@ impl App {
                 morph(top.painter(), id.with(("star icon", &e.key)), spot.center(), 13.0 + jump * 9.0, if favorite { STAR } else { STAR_OFF }, if favorite { p.accent } else { p.ink }, false);
             }
         }
+        // Cover shows what is on above the list. Its details only come when they are asked for.
+        let calm = look() == Look::Cover && !keys && self.pick.is_none();
         if r.clicked() {
-            self.pick = Some(e.key.clone());
+            if !calm {
+                self.pick = Some(e.key.clone());
+            }
             self.use_card(e);
         }
-        if r.secondary_clicked() {
+        if r.secondary_clicked() && !calm {
             self.pick = Some(e.key.clone());
         }
         r.context_menu(|ui| self.card_menu(ui, e, favorite));
@@ -306,6 +309,9 @@ impl App {
                     self.ask(Ask::Show { screen: Some(s.id.clone()), what: Action::Wallpaper(e.key.clone()) });
                 }
             }
+        }
+        if self.pick.is_none() && line(ui, "Options") {
+            self.pick = Some(e.key.clone());
         }
         if line(ui, "Play in a window") {
             self.in_window(e);
@@ -389,8 +395,8 @@ impl App {
                 self.screen = i;
             }
             let (face, up) = match look() {
-                Look::Minimal if screens.len() > 1 => grow(ui, rect, &r),
-                Look::Minimal => (rect.round_to_pixels(ui.pixels_per_point()), 0.0),
+                Look::Rail | Look::Cover if screens.len() > 1 => grow(ui, rect, &r),
+                Look::Rail | Look::Cover => (rect.round_to_pixels(ui.pixels_per_point()), 0.0),
                 _ => lift(ui, rect, &r, if screens.len() > 1 { 3.0 } else { 0.0 }),
             };
             ui.painter().rect_filled(face, look::corner(face), p.surface);
@@ -530,20 +536,31 @@ impl App {
     }
 }
 
+/// The panel with the filters: on the left, or at the right edge in Rail, where the details take its place when there is no room for both.
+pub fn beside(ui: &mut Ui, salt: &'static str, details: bool, add: impl FnOnce(&mut Ui)) {
+    let rail = look() == Look::Rail;
+    if rail && details && ui.available_width() < 1150.0 {
+        return;
+    }
+    let side = Frame::new().fill(look::aside()).inner_margin(Margin { left: 20, right: 8, top: 18, bottom: 0 });
+    let panel = if rail { Panel::right(salt) } else { Panel::left(salt) };
+    let r = panel.exact_size(258.0).resizable(false).show_separator_line(false).frame(side).show(ui, add).response.rect;
+    ui.painter().vline(if rail { r.min.x + 1.0 } else { r.max.x - 1.0 }, r.y_range(), look::seam());
+}
+
 /// A panel on the right that slides in while something is chosen.
 pub fn drawer(ui: &mut Ui, salt: &'static str, open: bool, add: impl FnOnce(&mut Ui)) {
     let wide = follow(ui.ctx(), Id::unique((salt, "wide")), open as u8 as f32, 0.3, RISE) * 372.0;
     if wide <= 1.0 {
         return;
     }
-    let p = pal();
-    let r = Panel::right(salt).exact_size(wide).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.paper)).show(ui, |ui| {
+    let r = Panel::right(salt).exact_size(wide).resizable(false).show_separator_line(false).frame(Frame::new().fill(look::aside())).show(ui, |ui| {
         let all = Rect::from_min_size(ui.max_rect().min, vec2(372.0, ui.max_rect().height()));
         ui.shrink_clip_rect(ui.max_rect());
         add(&mut ui.new_child(UiBuilder::new().max_rect(all)));
     });
     let r = r.response.rect;
-    ui.painter().vline(r.min.x + 1.0, r.y_range(), look::edge());
+    ui.painter().vline(r.min.x + 1.0, r.y_range(), look::seam());
 }
 
 /// A card with a picture and a name.
@@ -597,16 +614,30 @@ impl Tile<'_> {
         (r, paint, image)
     }
 
-    /// Without a card around it. Minimal has the name below a picture that grows, and a line around what is chosen;
+    /// Rail has a card with room around the picture. The others do without one: Cover has the name below the picture, and a line around what is chosen;
     /// Terminal has the name as a line of text that turns over, and corners around what is chosen.
     fn bare(self, ui: &Ui, r: Response, part: Ui, rect: Rect, picture: impl FnOnce(&Context, &Painter, Rect, bool)) -> (Response, Painter, Rect) {
         let (p, id) = (pal(), self.id);
         let paint = part.painter().clone();
-        let whole = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - 36.0));
+        let whole = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - below()));
         // With the keys there is only one highlight, wherever the pointer rests.
         let quiet = self.keys && !self.picked;
         let held = follow(ui.ctx(), id.with("picked"), self.picked as u8 as f32, 0.25, LIFT);
-        if look() == Look::Minimal {
+        if look() == Look::Rail {
+            let (up, pressed) = if quiet { (0.0, 0.0) } else { touch(ui, &r) };
+            let face = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.02 * pressed));
+            let held = held.max((r.has_focus() && r.focused_via().is_some()) as u8 as f32);
+            look::gliding(&paint, face, look::ROUND, mix(p.surface, p.key, up.max(held)), look::edge());
+            look::gliding(&paint, face, look::ROUND, Color32::TRANSPARENT, Stroke::new(2.0, p.accent.gamma_multiply(held)));
+            let image = Rect::from_min_size(face.min + Vec2::splat(10.0), Vec2::splat(face.width() - 20.0));
+            look::gliding(&paint, image, look::corner(image), look::veil(0.06), Stroke::NONE);
+            picture(ui.ctx(), &paint, image, r.hovered());
+            rim(&paint, image, 0.0, 0.0);
+            let g = caps(&paint, self.title, medium(13.0), p.ink, image.width(), 1);
+            paint.galley(image.left_bottom() + vec2(1.0, 7.0), g, p.ink);
+            return (r, paint, image);
+        }
+        if soft() {
             let (face, up) = grown(&part, whole, if quiet { (0.0, 0.0) } else { touch(ui, &r) });
             look::gliding(&paint, face, look::corner(face), look::veil(0.06), Stroke::NONE);
             picture(ui.ctx(), &paint, face, r.hovered());
@@ -636,6 +667,11 @@ impl Tile<'_> {
 
 const GAP: f32 = 18.0;
 
+/// What a card has below its picture. Rail and Cover have a second line there.
+fn below() -> f32 {
+    if soft() { 44.0 } else { 36.0 }
+}
+
 /// Next to the cards: the bar, and in the Slab style room to rise.
 fn side() -> f32 {
     if look() == Look::Slab { 24.0 } else { 18.0 }
@@ -652,7 +688,7 @@ pub fn cards(ui: &mut Ui, salt: &str, size: f32, count: usize, go: Option<usize>
     let wide = ui.available_width() - side();
     let n = columns(ui, size);
     let cell = (wide - gap * (n - 1.0)) / n;
-    let high = cell + 36.0;
+    let high = cell + below();
     let rows = (count as f32 / n).ceil();
     let r = ScrollArea::vertical().auto_shrink(false).id_salt(salt).show_viewport(ui, |ui, view| {
         ui.set_height(rows * (high + gap) + 20.0);
@@ -675,9 +711,24 @@ pub fn cards(ui: &mut Ui, salt: &str, size: f32, count: usize, go: Option<usize>
     r.inner
 }
 
+/// What sort of wallpaper it is, in words.
+pub fn kind_of(e: &Entry) -> String {
+    recased(if e.p.preset { "PRESET" } else { e.p.kind.label() }, look()).into_owned()
+}
+
+/// What sort of wallpaper it is: on the picture, or below the name in Rail and Cover.
+pub fn kind_tag(p: &Painter, image: Rect, kind: &str) {
+    if soft() {
+        let g = caps(p, kind, font(11.5), pal().soft, image.width(), 1);
+        p.galley(image.left_bottom() + vec2(1.0, 27.0), g, pal().soft);
+        return;
+    }
+    tag(p, pos2(image.min.x + 8.0, image.max.y - 27.0), kind, pal().ink, pal().paper);
+}
+
 /// A filled word on a picture.
 pub fn tag(p: &Painter, at: Pos2, s: &str, back: Color32, word: Color32) {
-    if look() == Look::Minimal {
+    if soft() {
         // On a picture of any colour, so not in the colours of the page.
         let accent = back == pal().accent;
         let (back, word) = if accent { (back, word) } else { (Color32::from_black_alpha(140), Color32::WHITE) };
@@ -697,7 +748,7 @@ pub fn working(ui: &mut Ui) {
     let time = ui.ctx().time() as f32;
     match look() {
         Look::Slab => {}
-        Look::Minimal => {
+        Look::Rail | Look::Cover => {
             // A ring with a gap that goes around.
             let points = (0..=40).map(|i| rect.center() + Vec2::angled(time.fract() * std::f32::consts::TAU + i as f32 / 40.0 * 4.6) * 10.0).collect::<Vec<_>>();
             for end in [points[0], points[40]] {

@@ -39,12 +39,12 @@ impl App {
 
     pub fn playlists_page(&mut self, ui: &mut Ui) {
         let p = pal();
-        let side = Frame::new().fill(p.paper).inner_margin(Margin { left: 20, right: 12, top: 18, bottom: 0 });
+        let side = Frame::new().fill(look::bar()).inner_margin(Margin { left: 20, right: 12, top: 18, bottom: 0 });
         let left = Panel::left("lists").exact_size(278.0).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| {
             ScrollArea::vertical().auto_shrink(false).id_salt("lists").show(ui, |ui| self.lists(ui));
         });
         let r = left.response.rect;
-        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::edge());
+        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::seam());
         let at = self.playlists.chosen.as_ref().and_then(|n| self.set.playlists.iter().position(|l| l.name == *n));
         CentralPanel::no_frame().show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 26, right: 12, top: 18, bottom: 0 }).show(ui, |ui| match at {
@@ -236,7 +236,7 @@ impl App {
                 let held = held.is_some();
                 let slab = look() == Look::Slab;
                 let (face, up) = match look() {
-                    Look::Minimal => grow(ui, Rect::from_min_size(rect.min, Vec2::splat(rect.width())), &r),
+                    Look::Rail | Look::Cover => grow(ui, Rect::from_min_size(rect.min, Vec2::splat(rect.width())), &r),
                     _ => lift(ui, rect, &r, if held { 0.0 } else { 4.0 }),
                 };
                 let paint = ui.painter().clone();
@@ -341,7 +341,7 @@ impl App {
                     let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     let count = self.set.playlists[i].items.iter().filter(|x| x.folder == e.key).count();
                     r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, count > 0, &e.p.title));
-                    let (face, up) = if look() == Look::Minimal { grow(ui, rect, &r) } else { lift(ui, rect, &r, 3.0) };
+                    let (face, up) = if soft() { grow(ui, rect, &r) } else { lift(ui, rect, &r, 3.0) };
                     let paint = ui.painter().clone();
                     paint.rect_filled(face, look::corner(face), p.surface);
                     self.picture(ui.ctx(), &paint, id, face, e, false);

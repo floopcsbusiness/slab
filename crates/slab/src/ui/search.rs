@@ -101,8 +101,8 @@ fn marked(p: &Painter, name: &str, find: &str, plain: Color32, hit: Color32, wid
     let mut job = LayoutJob::default();
     let mut from = 0;
     for part in on.chunk_by(|a, b| a == b) {
-        let (color, line) = if part[0] { (hit, if look() == Look::Minimal { Stroke::NONE } else { Stroke::new(2.0, hit) }) } else { (plain, Stroke::NONE) };
-        let format = TextFormat { font_id: medium(14.0), extra_letter_spacing: if look() == Look::Minimal { 0.0 } else { 0.56 }, color, underline: line, ..Default::default() };
+        let (color, line) = if part[0] { (hit, if soft() { Stroke::NONE } else { Stroke::new(2.0, hit) }) } else { (plain, Stroke::NONE) };
+        let format = TextFormat { font_id: medium(14.0), extra_letter_spacing: if soft() { 0.0 } else { 0.56 }, color, underline: line, ..Default::default() };
         job.append(&name[from..from + part.len()].iter().collect::<String>(), 0.0, format);
         from += part.len();
     }
@@ -231,7 +231,7 @@ impl App {
         let scale = since(&ctx, s.opened, 0.0, 0.16, LIFT) * (1.0 - small);
         let open = since(&ctx, s.opened, 0.1, 0.42, SOFT) * (1.0 - fold);
         let slab = look() == Look::Slab;
-        let (minimal, terminal) = (look() == Look::Minimal, look() == Look::Terminal);
+        let (round, terminal) = (soft(), look() == Look::Terminal);
         let shake = 1.0 - since(&ctx, s.shaken, 0.0, 0.4, EASE);
         let dx = ((now - s.shaken) as f32 * 45.0).sin() * 10.0 * shake;
         let mid = pos2(ui.max_rect().center().x + dx, ui.max_rect().min.y + TOP + BAR / 2.0);
@@ -239,26 +239,26 @@ impl App {
         let bar = match look() {
             Look::Slab => Rect::from_center_size(mid, vec2(BAR + (WIDE - BAR) * open, BAR) * scale),
             // Has its size from the start. It fades in and comes closer, and goes the same way.
-            Look::Minimal => full,
+            Look::Rail | Look::Cover => full,
             // Like a screen that is switched on: a line first, then all of it.
             Look::Terminal => Rect::from_center_size(mid, vec2(WIDE * scale, 3.0 + (BAR - 3.0) * open.min(1.0))),
         };
         let base = ui.painter().clone();
         let scale = if look() == Look::Slab { scale } else { 1.0 };
         let mut there = 1.0;
-        if minimal {
+        if round {
             there = since(&ctx, s.opened, 0.0, 0.2, EASE) * (1.0 - s.leaving.map_or(0.0, |t| since(&ctx, t, 0.0, 0.2, EASE)));
             let near = since(&ctx, s.opened, 0.0, 0.34, SPRING) * (1.0 - 0.6 * (1.0 - there) * s.leaving.is_some() as u8 as f32);
             let k = 0.94 + 0.06 * near;
             ctx.set_transform_layer(ui.layer_id(), if k == 1.0 { emath::TSTransform::IDENTITY } else { emath::TSTransform::new(full.center().to_vec2() * (1.0 - k), k) });
         }
-        let fold = if minimal { 0.0 } else { fold };
+        let fold = if round { 0.0 } else { fold };
         // The height of the list is only known after the typing.
         let below = base.add(Shape::Noop);
 
         // ---- the line ----
         let line = Rect::from_min_max(pos2(full.min.x + BAR, full.min.y), pos2(full.max.x - 74.0, full.max.y));
-        let clip = bar.shrink(if minimal { 0.0 } else { 2.0 }).intersect(ui.clip_rect());
+        let clip = bar.shrink(if round { 0.0 } else { 2.0 }).intersect(ui.clip_rect());
         let mut child = ui.new_child(UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(Align::Center)));
         child.set_clip_rect(clip);
         // The letters and the cursor are drawn here instead, one by one.
@@ -294,9 +294,9 @@ impl App {
         let letter = |c: char, color: Color32| paint.layout_no_wrap(c.to_string(), font(22.0), color);
         if s.letters.is_empty() {
             // Not under the cursor.
-            let mut x = line.min.x + from.x + if minimal { 5.0 } else { 0.0 };
+            let mut x = line.min.x + from.x + if round { 5.0 } else { 0.0 };
             for (i, c) in recased("Search your wallpapers", look()).chars().enumerate() {
-                let t = since(&ctx, s.empty, if minimal { 0.0 } else { i as f32 * 0.012 }, 0.3, RISE);
+                let t = since(&ctx, s.empty, if round { 0.0 } else { i as f32 * 0.012 }, 0.3, RISE);
                 let g = letter(c, p.soft.gamma_multiply(t));
                 let w = g.size().x;
                 paint.galley(pos2(x, line.min.y + from.y + if look() == Look::Slab { 14.0 * (1.0 - t) } else { 0.0 }), g, p.soft);
@@ -307,7 +307,7 @@ impl App {
             // Letters behind something typed in the middle make room.
             l.x = follow(&ctx, id.with(("letter", l.id)), place(i), 0.14, LIFT);
             let at = line.min + vec2(l.x, from.y);
-            if minimal {
+            if round {
                 let t = since(&ctx, l.born, 0.0, 0.18, EASE);
                 let color = p.ink.gamma_multiply(t);
                 paint.galley(at + vec2(0.0, 5.0 * (1.0 - t)), letter(l.c, color), color);
@@ -330,7 +330,7 @@ impl App {
             if !slab {
                 // Fades where it was, or is gone at once.
                 let color = p.ink.gamma_multiply((1.0 - 2.5 * t).max(0.0));
-                if minimal {
+                if round {
                     paint.galley(line.min + vec2(l.x, from.y), letter(l.c, color), color);
                 }
                 continue;
@@ -344,7 +344,7 @@ impl App {
         let (a, b) = (follow(&ctx, id.with("cursor"), at, 0.07, LIFT), follow(&ctx, id.with("trail"), at, 0.2, LIFT));
         let idle = (now - s.typed).max(0.0) % 1.06;
         ctx.request_repaint_after(Duration::from_secs_f64(if idle < 0.6 { 0.6 - idle } else { 1.06 - idle } + 0.005));
-        if minimal {
+        if round {
             // Comes and goes softly.
             let blink = if idle < 0.5 { 1.0 } else if idle < 0.68 { 1.0 - (idle - 0.5) / 0.18 } else if idle < 0.88 { 0.0 } else { (idle - 0.88) / 0.18 } as f32;
             if motion() && idle > 0.45 {
@@ -367,8 +367,8 @@ impl App {
         let s = &mut self.search;
         let some = !s.text.trim().is_empty();
         let rows = if some && s.found.is_empty() { 1 } else { s.found.len().min(view) };
-        // In Minimal there is as much room above and below the rows as beside them.
-        let pad = if minimal && rows > 0 { 3.0 } else { 0.0 };
+        // In the round styles there is as much room above and below the rows as beside them.
+        let pad = if round && rows > 0 { 3.0 } else { 0.0 };
         let tall = follow(&ctx, id.with("tall"), rows as f32 * ROW + pad * 2.0, 0.36, SOFT).max(0.0) * (1.0 - fold);
         let whole = Rect::from_min_max(bar.min, bar.max + vec2(0.0, tall));
         let inner = whole.shrink(if slab { 2.0 } else { 1.0 });
@@ -381,20 +381,20 @@ impl App {
         let to = s.at as f32 * ROW;
         let (a, b) = match look() {
             Look::Slab => (follow(&ctx, id.with("first"), to, 0.15, LIFT) - scroll, follow(&ctx, id.with("second"), to, 0.32, LIFT) - scroll),
-            Look::Minimal => [follow(&ctx, id.with("first"), to, 0.22, LIFT) - scroll; 2].into(),
+            Look::Rail | Look::Cover => [follow(&ctx, id.with("first"), to, 0.22, LIFT) - scroll; 2].into(),
             Look::Terminal => (to - scroll, to - scroll),
         };
         let mut block = Rect::NOTHING;
         if !s.found.is_empty() {
             let come = appear(&ctx, id.with("block"), 0.04, 0.32, LIFT);
-            let wide = if minimal { WIDE } else { WIDE * come };
+            let wide = if round { WIDE } else { WIDE * come };
             block = Rect::from_min_max(origin + vec2(0.0, a.min(b)), origin + vec2(wide, a.max(b) + ROW));
-            if minimal {
+            if round {
                 // Lies in the box with the same distance to every side, so its corners are rounder by as much less.
                 block = block.shrink2(vec2(6.0, 3.0));
                 let mut paint = paint.clone();
                 paint.multiply_opacity(come * (1.0 - flood));
-                look::key(&paint, block, 1.0, 0.0, 0.0);
+                look::key(&paint, block, 1.0, 0.0);
             } else {
                 block = between(block, whole, flood);
                 paint.rect_filled(block, 0.0, p.accent);
@@ -422,7 +422,7 @@ impl App {
             paint.galley(origin + vec2(76.0 - if slab { 24.0 * t } else { 0.0 }, y + (ROW - g.size().y) / 2.0), g, p.soft);
         }
         let on = self.shown().map(|s| s.folder.clone());
-        let turned = if minimal { look::key_word(p) } else { p.on };
+        let turned = if round { p.deep } else { p.on };
         let mut click = None;
         let moved = ctx.input(|i| i.pointer.is_moving());
         let range = (scroll / ROW).floor().max(0.0) as usize..((scroll + tall) / ROW).ceil() as usize;
@@ -446,13 +446,13 @@ impl App {
             let mut paint = paint.clone();
             paint.multiply_opacity(t);
             let x = if slab { 34.0 * (1.0 - t) } else { 0.0 };
-            let y = if minimal { 6.0 * (1.0 - t) } else { 0.0 };
+            let y = if round { 6.0 * (1.0 - t) } else { 0.0 };
             // Only Slab makes the chosen one larger.
             let (sel, grown) = if slab { (sel, 8.0 * sel) } else { (picked as u8 as f32, 0.0) };
             let image = Rect::from_center_size(rect.min + vec2(38.0 + x, ROW / 2.0 + y), Vec2::splat(42.0 + grown));
             let shift = match look() {
                 Look::Slab => 7.0 * sel,
-                Look::Minimal => 0.0,
+                Look::Rail | Look::Cover => 0.0,
                 Look::Terminal => 16.0 * sel,
             };
             // The words turn over where the highlight passes.
@@ -475,7 +475,7 @@ impl App {
             self.picture(&ctx, &paint.with_clip_rect(image.intersect(list)), row, image, e, moves);
             match look() {
                 Look::Slab => _ = paint.rect_stroke(image, 0.0, Stroke::new(2.0, mix(p.ink, p.on, sel)), StrokeKind::Inside),
-                Look::Minimal => rim(&paint, image, 0.0, 0.0),
+                Look::Rail | Look::Cover => rim(&paint, image, 0.0, 0.0),
                 Look::Terminal => _ = paint.rect_stroke(image, 0.0, Stroke::new(1.0, if picked { p.on } else { look::veil(0.45) }), StrokeKind::Inside),
             }
             if picked && !busy {
@@ -487,7 +487,7 @@ impl App {
             let track = list.height() - 8.0;
             let long = (track * view as f32 / found.len() as f32).max(18.0);
             let y = list.min.y + 4.0 + (track - long) * (scroll / ((found.len() - view) as f32 * ROW)).clamp(0.0, 1.0);
-            if minimal {
+            if round {
                 let r = Rect::from_min_size(pos2(full.max.x - 5.0, y.min(list.max.y - long - 8.0)), vec2(3.0, long));
                 look::gliding(&paint, r, 1.5, look::veil(0.4), Stroke::NONE);
             } else {
@@ -515,7 +515,7 @@ impl App {
             let film = e.p.preview.as_ref().is_some_and(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("gif")));
             self.picture(&ctx, &base.with_clip_rect(image.intersect(inner)), id.with(&e.key), image, &e, film);
             let side = follow(&ctx, id.with("check"), 1.0, 0.2, LIFT) * flood;
-            if minimal {
+            if round {
                 base.circle_filled(block.center(), 17.0 * side, p.accent);
             } else {
                 let r = Rect::from_min_size(block.min, vec2(block.width() * side, block.height()));
@@ -523,28 +523,28 @@ impl App {
             }
             color = p.on;
         }
-        let what = if self.search.passes < 4 || !minimal && self.search.leaving.is_some() && self.search.chosen.is_none() {
+        let what = if self.search.passes < 4 || !round && self.search.leaving.is_some() && self.search.chosen.is_none() {
             EMPTY
         } else if self.search.chosen.is_some() {
             CHECK
         } else {
             SEARCH
         };
-        morph(&base.with_clip_rect(whole), id.with("icon"), block.center(), if minimal { if what == CHECK { 13.0 } else { 18.0 } } else { 22.0 * scale.max(0.3) }, what, if minimal && what == SEARCH { p.soft } else { color }, false);
+        morph(&base.with_clip_rect(whole), id.with("icon"), block.center(), if round { if what == CHECK { 13.0 } else { 18.0 } } else { 22.0 * scale.max(0.3) }, what, if round && what == SEARCH { p.soft } else { color }, false);
         let border = mix(p.ink, p.accent, flood);
         match look() {
             Look::Slab => _ = base.rect_stroke(whole, 0.0, Stroke::new(2.0 * scale, border), StrokeKind::Inside),
-            Look::Minimal => look::gliding(&base, whole, look::ROUND, Color32::TRANSPARENT, look::edge()),
+            Look::Rail | Look::Cover => look::gliding(&base, whole, look::ROUND, Color32::TRANSPARENT, look::edge()),
             Look::Terminal => _ = base.rect_stroke(whole, 0.0, Stroke::new(1.0, p.ink), StrokeKind::Inside),
         }
         let shadow = 8.0 * since(&ctx, self.search.opened, 0.34, 0.32, SPRING) * (1.0 - fold);
         let under = match look() {
             Look::Slab => Shape::rect_filled(whole.translate(Vec2::splat(shadow)), 0.0, p.accent),
             // Ends before the window does, which would cut it off.
-            Look::Minimal => look::shadow(20.0).as_shape(whole, look::ROUND).into(),
+            Look::Rail | Look::Cover => look::shadow(20.0).as_shape(whole, look::ROUND).into(),
             Look::Terminal => Shape::Noop,
         };
-        let back = epaint::RectShape::filled(whole, if minimal { look::ROUND } else { 0.0 }, p.paper).with_round_to_pixels(!minimal);
+        let back = epaint::RectShape::filled(whole, if round { look::ROUND } else { 0.0 }, look::solid()).with_round_to_pixels(!round);
         base.set(below, Shape::Vec(vec![under, back.into()]));
         if there < 1.0 {
             // The box fades as one picture, so that nothing shows through anything else.

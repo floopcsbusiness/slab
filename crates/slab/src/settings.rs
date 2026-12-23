@@ -71,6 +71,8 @@ pub struct General {
     pub updates: bool,
     /// The welcome page was finished.
     pub welcomed: bool,
+    /// The version whose changes were shown last.
+    pub seen: String,
     /// The search box, which came later than the settings, has got its hotkey.
     pub search_key: bool,
 }
@@ -97,6 +99,7 @@ impl Default for General {
             transition_seconds: 1.2,
             updates: true,
             welcomed: false,
+            seen: String::new(),
             search_key: false,
         }
     }
@@ -111,8 +114,11 @@ pub struct Colors {
     pub light: String,
     /// Replaces the accent of every theme. Empty to leave them alone.
     pub accent: String,
-    /// minimal or terminal; empty for the standard style.
+    /// rail, cover or terminal; empty for the standard style.
     pub style: String,
+    /// The colours of the Rail style, which has its own for dark and light.
+    pub rail_dark: Tones,
+    pub rail_light: Tones,
     /// The ones the user made.
     pub themes: Vec<Theme>,
 }
@@ -124,6 +130,16 @@ pub struct Theme {
     pub name: String,
     pub paper: String,
     pub ink: String,
+    pub accent: String,
+}
+
+/// Written as in a theme. Empty ones are the standard, and the colour of the text follows from them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tones {
+    pub paper: String,
+    /// Bars and cards.
+    pub surface: String,
     pub accent: String,
 }
 
@@ -394,11 +410,19 @@ impl Settings {
         self
     }
 
+    /// That style went with 1.7.0. Rail is the closest to it.
+    fn without_minimal(mut self) -> Self {
+        if self.colors.style == "minimal" {
+            self.colors.style = "rail".into();
+        }
+        self
+    }
+
     /// `None` when there are none yet. A damaged file is kept aside instead of being overwritten.
     pub fn load() -> Option<Self> {
         let bytes = std::fs::read(file()).ok()?;
         match serde_json::from_slice(&bytes) {
-            Ok(s) => Some(Self::with_search(s)),
+            Ok(s) => Some(Self::with_search(s).without_minimal()),
             Err(_) => {
                 let _ = std::fs::copy(file(), file().with_extension("damaged.json"));
                 // Keeps every part that is still readable.
@@ -411,7 +435,7 @@ impl Settings {
                         good = trial;
                     }
                 }
-                serde_json::from_value(good).ok().map(Self::with_search)
+                serde_json::from_value(good).ok().map(|s: Self| s.with_search().without_minimal())
             }
         }
     }
@@ -648,6 +672,14 @@ mod tests {
         assert_eq!(keys(&Settings::first()), ["Ctrl+Alt+S", "Ctrl+Alt+F"]);
         let taken = Settings { hotkeys: vec![Hotkey { keys: "Ctrl+Alt+F".into(), what: Action::Mute }], ..Default::default() };
         assert_eq!(taken.with_search().hotkeys.len(), 1);
+    }
+
+    #[test]
+    fn minimal_becomes_rail() {
+        for (was, is) in [("minimal", "rail"), ("terminal", "terminal"), ("", "")] {
+            let s = Settings { colors: Colors { style: was.into(), ..Default::default() }, ..Default::default() };
+            assert_eq!(s.without_minimal().colors.style, is);
+        }
     }
 
     #[test]

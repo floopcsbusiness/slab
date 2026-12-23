@@ -33,7 +33,7 @@ pub struct State {
 }
 
 /// `v1.10.0` as numbers. Anything else is no version.
-fn version(s: &str) -> Option<[u32; 3]> {
+pub fn version(s: &str) -> Option<[u32; 3]> {
     let parts: Option<Vec<u32>> = s.strip_prefix('v').unwrap_or(s).split('.').map(|n| n.parse().ok()).collect();
     parts?.try_into().ok()
 }

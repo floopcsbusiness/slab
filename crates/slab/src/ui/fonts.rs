@@ -38,7 +38,7 @@ pub fn set(ctx: &Context, look: Look) {
     let own: [&'static [u8]; 2] = [include_bytes!("../../assets/fonts/DMMono-Regular.ttf"), include_bytes!("../../assets/fonts/DMMono-Medium.ttf")];
     let from_windows = match look {
         Look::Slab => None,
-        Look::Minimal => Some(["segoeui.ttf", "seguisb.ttf"]),
+        Look::Rail | Look::Cover => Some(["segoeui.ttf", "seguisb.ttf"]),
         Look::Terminal => Some(["consola.ttf", "consolab.ttf"]),
     };
     let folder = std::env::var("WINDIR").unwrap_or(r"C:\Windows".into());

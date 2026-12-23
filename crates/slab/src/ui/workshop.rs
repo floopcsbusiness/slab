@@ -1,6 +1,6 @@
 //! The page for finding wallpapers in the Steam Workshop.
 use super::details::{bytes, date, flat_bb, poster, switch};
-use super::installed::{Tile, cards, drawer, tag, working};
+use super::installed::{Tile, beside, cards, drawer, kind_tag, tag, working};
 use super::kit::*;
 use super::steam::Steam;
 use super::steam::wire::{self, Have, Item, Search, Sort, Tell};
@@ -185,7 +185,6 @@ impl App {
     }
 
     pub fn workshop_page(&mut self, ui: &mut Ui) {
-        let p = pal();
         let now = ui.ctx().time();
         let want = self.workshop.wanted(self.set.browser.mature);
         let same = self.workshop.asked.as_ref().is_some_and(|a| Search { n: a.n, page: a.page, ..want.clone() } == *a);
@@ -193,16 +192,13 @@ impl App {
             let left = self.workshop.typed + 0.35 - now;
             if left > 0.0 { ui.ctx().request_repaint_after(Duration::from_secs_f64(left)) } else { self.search_workshop(1) }
         }
-        let side = Frame::new().fill(p.paper).inner_margin(Margin { left: 20, right: 8, top: 18, bottom: 0 });
-        let left = Panel::left("what").exact_size(258.0).resizable(false).show_separator_line(false).frame(side).show(ui, |ui| {
+        beside(ui, "what", self.workshop.pick.is_some(), |ui| {
             ScrollArea::vertical().auto_shrink(false).id_salt("what").show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
                 rising(ui, Id::unique("what"), 0.0, |ui| self.workshop_filters(ui));
                 ui.add_space(24.0);
             });
         });
-        let r = left.response.rect;
-        ui.painter().vline(r.max.x - 1.0, r.y_range(), look::edge());
         let open = self.workshop.pick.clone();
         drawer(ui, "item", open.is_some(), |ui| {
             if let Some(i) = open {
@@ -367,7 +363,7 @@ impl App {
         let t = Tile { id, rect, title: &i.title, late, on: have == Have::Yes, picked: self.workshop.pick.as_ref().is_some_and(|x| x.id == i.id), keys: false };
         let (r, paint, image) = t.show(ui, |ctx, paint, image, over| self.web_picture(ctx, paint, id, image, &i.preview, over));
         if let Some(k) = KINDS.iter().chain(&[PRESET]).rev().find(|k| i.tags.iter().any(|t| t == *k)) {
-            tag(&paint, pos2(image.min.x + 8.0, image.max.y - 27.0), k, p.ink, p.paper);
+            kind_tag(&paint, image, k);
         }
         match have {
             Have::No => {}
@@ -377,7 +373,7 @@ impl App {
                 let share = done as f32 / all.max(1) as f32;
                 tag(&paint, image.left_top() + vec2(8.0, 8.0), &format!("{:.0}%", share * 100.0), p.accent, p.on);
                 let bar = Rect::from_min_max(pos2(image.min.x, image.max.y - 6.0), pos2(image.min.x + image.width() * share, image.max.y));
-                if look() == look::Look::Minimal {
+                if soft() {
                     // Inside of the round corners.
                     let track = Rect::from_min_max(pos2(image.min.x + 10.0, image.max.y - 9.0), pos2(image.max.x - 10.0, image.max.y - 5.0));
                     look::pill(&paint, track, Color32::from_black_alpha(140), Stroke::NONE);
